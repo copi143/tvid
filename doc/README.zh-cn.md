@@ -20,7 +20,7 @@
 - **几乎支持所有 FFmpeg 能解码的格式**
 - **音频输出与字幕渲染**（ASS / 纯文本）
 - **多种渲染模式**：真彩色、256 色、灰度、ASCII 艺术、Unicode 盲文
-- **可选图像协议**：Sixel 与 OSC 1337（iTerm2 风格）
+- **可选图像协议**：Sixel、OSC 1337（iTerm2 风格）与 Kitty graphics
 - **终端覆盖 UI**：底部进度条、消息提示、帮助面板等
 - **播放列表支持**：
   - 命令行一次传入多个文件
@@ -52,7 +52,7 @@ cargo install tvid
 可选功能在构建时启用，默认包含 `ffmpeg`、`i18n`、`config`、`audio`、`video`、`subtitle`、`unicode`、`unifont`。
 
 ```sh
-cargo install tvid --features sixel,osc1337
+cargo install tvid --features sixel,osc1337,kitty
 # 或禁用默认功能并选择最小集
 cargo install tvid --no-default-features --features ffmpeg,video
 ```
@@ -75,7 +75,7 @@ cargo install tvid --no-default-features --features ffmpeg,video
    可选功能在构建时启用，默认包含 `ffmpeg`、`i18n`、`config`、`audio`、`video`、`subtitle`、`unicode`、`unifont`。
 
    ```sh
-   cargo build --release --features sixel,osc1337
+   cargo build --release --features sixel,osc1337,kitty
    # 或禁用默认功能并选择最小集
    cargo build --release --no-default-features --features ffmpeg,video
    ```

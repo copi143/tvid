@@ -43,6 +43,7 @@ ffmpeg = ["dep:av", "dep:avsys"] # 使用 ffmpeg 进行视频解码 (目前只�
 i18n = ["dep:sys-locale", "dep:static-l10n"] # 支持多语言界面
 sixel = [] # 支持 sixel 终端图像协议
 osc1337 = ["dep:base64", "dep:jpeg-encoder"] # 支持 osc1337 终端图像协议
+kitty = ["dep:base64"] # 支持 kitty graphics 终端图像协议
 config = ["dep:serde", "dep:toml_edit"] # WIP
 audio = ["dep:cpal"] # 支持音频播放
 video = [] # 支持视频显示

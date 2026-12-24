@@ -89,6 +89,8 @@ mod escape {
     usemod!(osc8);
     #[cfg(feature = "osc1337")]
     usemod!(osc1337);
+    #[cfg(feature = "kitty")]
+    usemod!(kitty);
 }
 
 pub static TOKIO_RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {

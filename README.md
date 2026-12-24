@@ -20,7 +20,7 @@
 - **Play almost any format** supported by FFmpeg
 - **Audio output and subtitle rendering** (ASS / text)
 - **Multiple render modes**: true color, 256-color, grayscale, ASCII art, Unicode braille
-- **Optional image protocols**: Sixel and OSC 1337 (iTerm2-style)
+- **Optional image protocols**: Sixel, OSC 1337 (iTerm2-style) and Kitty graphics
 - **Terminal UI overlay**: progress bar, messages and on‑screen help
 - **Playlist support**:
   - pass multiple files on the command line
@@ -52,7 +52,7 @@ cargo install tvid
 Optional features are enabled at build time. Defaults are `ffmpeg`, `i18n`, `config`, `audio`, `video`, `subtitle`, `unicode`, `unifont`.
 
 ```sh
-cargo install tvid --features sixel,osc1337
+cargo install tvid --features sixel,osc1337,kitty
 # or disable defaults and pick a minimal set
 cargo install tvid --no-default-features --features ffmpeg,video
 ```
@@ -75,7 +75,7 @@ cargo install tvid --no-default-features --features ffmpeg,video
    With optional features:
 
    ```sh
-   cargo build --release --features sixel,osc1337
+   cargo build --release --features sixel,osc1337,kitty
    # or disable defaults and pick a minimal set
    cargo build --release --no-default-features --features ffmpeg,video
    ```

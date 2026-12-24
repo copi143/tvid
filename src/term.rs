@@ -214,6 +214,9 @@ pub fn quit() -> ! {
         unsafe { libc::tcsetattr(STDIN_FILENO, libc::TCSANOW, &termios) };
     }
 
+    #[cfg(feature = "kitty")]
+    crate::escape::cleanup_kitty();
+
     stdout::print_all_sync(TERM_EXIT_SEQ);
 
     print_messages().ok();
@@ -226,6 +229,9 @@ pub fn quit() -> ! {
 /// 在退出前必须终止 stdin 和 stdout 线程
 #[cfg(windows)]
 pub fn quit() -> ! {
+    #[cfg(feature = "kitty")]
+    crate::escape::cleanup_kitty();
+
     stdout::print_all_sync(TERM_EXIT_SEQ);
     print_messages().ok();
     exit(0);

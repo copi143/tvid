@@ -480,6 +480,9 @@ pub enum ColorMode {
     /// 直接显示图像
     #[cfg(feature = "osc1337")]
     OSC1337,
+    /// Kitty graphics 图像协议
+    #[cfg(feature = "kitty")]
+    Kitty,
     /// 真彩色模式，仅使用 24 位真彩色
     #[default]
     TrueColorOnly,
@@ -504,6 +507,8 @@ impl Display for ColorMode {
             ColorMode::Sixel => write!(f, "Sixel"),
             #[cfg(feature = "osc1337")]
             ColorMode::OSC1337 => write!(f, "OSC1337"),
+            #[cfg(feature = "kitty")]
+            ColorMode::Kitty => write!(f, "Kitty"),
             ColorMode::TrueColorOnly => write!(f, "{}", l10n!("True Color Mode")),
             ColorMode::Palette256Prefer => write!(f, "{}", l10n!("256 Color Palette Prefer")),
             ColorMode::Palette256Only => write!(f, "{}", l10n!("256 Color Palette Only")),
@@ -530,6 +535,8 @@ impl ColorMode {
             ColorMode::Sixel => (0, 0),
             #[cfg(feature = "osc1337")]
             ColorMode::OSC1337 => (0, 0),
+            #[cfg(feature = "kitty")]
+            ColorMode::Kitty => (0, 0),
             ColorMode::TrueColorOnly => (1, 2),
             ColorMode::Palette256Prefer => (1, 2),
             ColorMode::Palette256Only => (1, 2),
@@ -626,6 +633,8 @@ pub fn escape_set_color(
         ColorMode::Sixel => escape_set_color_rgb(wr, fg, bg),
         #[cfg(feature = "osc1337")]
         ColorMode::OSC1337 => escape_set_color_rgb(wr, fg, bg),
+        #[cfg(feature = "kitty")]
+        ColorMode::Kitty => escape_set_color_rgb(wr, fg, bg),
         ColorMode::TrueColorOnly => escape_set_color_rgb(wr, fg, bg),
         ColorMode::Palette256Prefer => escape_set_color_256_prefer(wr, fg, bg),
         ColorMode::Palette256Only => escape_set_color_256(wr, fg, bg),

@@ -471,6 +471,8 @@ async fn print_diff_line(
         ColorMode::Sixel => ' ',
         #[cfg(feature = "osc1337")]
         ColorMode::OSC1337 => ' ',
+        #[cfg(feature = "kitty")]
+        ColorMode::Kitty => ' ',
         ColorMode::TrueColorOnly => '▄',
         ColorMode::Palette256Prefer => '▄',
         ColorMode::Palette256Only => '▄',
@@ -557,6 +559,15 @@ async fn print_diff_inner(
 
     let mut buf = Vec::with_capacity(65536);
 
+    #[cfg(feature = "kitty")]
+    if wrap.color_mode == ColorMode::Kitty {
+        if wrap.clear_before_render {
+            crate::escape::delete_kitty(&mut buf);
+        }
+    } else {
+        crate::escape::delete_kitty(&mut buf);
+    }
+
     if wrap.clear_before_render {
         buf.extend_from_slice(b"\x1b[m\x1b[H\x1b[2J");
     }
@@ -592,6 +603,26 @@ async fn print_diff_inner(
         )
         .unwrap();
         crate::escape::format_image(
+            &mut buf,
+            wrap.frame,
+            wrap.frame_width,
+            wrap.frame_height,
+            wrap.frame_pitch,
+            wrap.video_cells_width,
+            wrap.video_cells_height,
+        );
+    }
+
+    #[cfg(feature = "kitty")]
+    if wrap.color_mode == ColorMode::Kitty {
+        write!(
+            buf,
+            "\x1b[m\x1b[{};{}H",
+            wrap.padding_top + 1,
+            wrap.padding_left + 1,
+        )
+        .unwrap();
+        crate::escape::format_kitty(
             &mut buf,
             wrap.frame,
             wrap.frame_width,
@@ -941,6 +972,8 @@ pub fn render_video(wrap: &mut ContextWrapper) {
         ColorMode::Sixel => (),
         #[cfg(feature = "osc1337")]
         ColorMode::OSC1337 => (),
+        #[cfg(feature = "kitty")]
+        ColorMode::Kitty => (),
         ColorMode::TrueColorOnly => render_video_1x2(wrap),
         ColorMode::Palette256Prefer => render_video_1x2(wrap),
         ColorMode::Palette256Only => render_video_1x2(wrap),
