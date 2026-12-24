@@ -397,12 +397,14 @@ fn do_seek(
     #[cfg(feature = "audio")]
     let _ = AUDIO_FRAME.lock().take();
 
+    let seek_time = Duration::from_secs_f64(ts as f64 / AV_TIME_BASE as f64);
+
     #[cfg(feature = "video")]
     video::hint_seeked();
     #[cfg(feature = "audio")]
-    audio::hint_seeked();
+    audio::hint_seeked(seek_time);
 
-    avsync::hint_seeked(Duration::from_secs_f64(ts as f64 / AV_TIME_BASE as f64));
+    avsync::hint_seeked(seek_time);
 
     ret >= 0
 }

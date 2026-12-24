@@ -306,6 +306,20 @@ it-it = 'Volume: {}%'
 tr-tr = 'Ses: {}%'
 vi-vn = 'Âm lượng: {}%'
 
+["Speed: {:.2}x [ ]"]
+zh-cn = "速度: {:.2}x [ ]"
+zh-tw = "速度: {:.2}x [ ]"
+ja-jp = "速度: {:.2}x [ ]"
+fr-fr = "Vitesse: {:.2}x [ ]"
+de-de = "Geschwindigkeit: {:.2}x [ ]"
+es-es = "Velocidad: {:.2}x [ ]"
+ko-kr = "속도: {:.2}x [ ]"
+pt-br = "Velocidade: {:.2}x [ ]"
+ru-ru = "Скорость: {:.2}x [ ]"
+it-it = "Velocità: {:.2}x [ ]"
+tr-tr = "Hız: {:.2}x [ ]"
+vi-vn = "Tốc độ: {:.2}x [ ]"
+
 ["Audio Visualizer(w): {}"]
 zh-cn = "音频可视化(w): {}"
 zh-tw = "音訊可視化(w): {}"

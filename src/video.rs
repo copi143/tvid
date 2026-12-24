@@ -10,6 +10,9 @@ use crate::render;
 use crate::statistics::increment_video_skipped_frames;
 use crate::term::TERM_QUIT;
 
+#[cfg(feature = "audio")]
+use crate::audio;
+
 pub static VIDEO_FRAMETIME: AtomicU64 = AtomicU64::new(1_000_000 / 30);
 
 /// 当前待渲染的视频帧
@@ -122,6 +125,10 @@ pub fn video_main() {
             if !avsync::is_paused() && frametime > played_time_or_zero() + Duration::from_millis(5)
             {
                 let remaining = frametime - played_time_or_zero();
+                #[cfg(feature = "audio")]
+                let remaining = Duration::from_secs_f64(
+                    remaining.as_secs_f64() / audio::get_speed() as f64,
+                );
                 let max = Duration::from_micros(VIDEO_FRAMETIME.load(Ordering::SeqCst) * 2);
                 if render::api_wait_frame_request_for(remaining.min(max)) {
                     let ctx = render::RENDER_CONTEXT.lock();
@@ -139,6 +146,10 @@ pub fn video_main() {
             if !avsync::is_paused() && frametime > played_time_or_zero() + Duration::from_millis(5)
             {
                 let remaining = frametime - played_time_or_zero();
+                #[cfg(feature = "audio")]
+                let remaining = Duration::from_secs_f64(
+                    remaining.as_secs_f64() / audio::get_speed() as f64,
+                );
                 let max = Duration::from_micros(VIDEO_FRAMETIME.load(Ordering::SeqCst) * 2);
                 if render::api_wait_frame_request_for(remaining.min(max)) {
                     continue;

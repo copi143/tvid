@@ -122,6 +122,7 @@ pub fn register_commands() {
     register_command("lang", cmd_lang, Some(complete_lang));
     register_command("seek", cmd_seek, Some(complete_seek));
     register_command("volume", cmd_volume, Some(complete_volume));
+    register_command("speed", cmd_speed, Some(complete_speed));
     register_command("pause", cmd_pause, None);
     register_command("resume", cmd_resume, None);
     register_command("toggle", cmd_toggle, None);
@@ -264,6 +265,40 @@ fn cmd_volume(args: &[&str]) {
     }
 }
 
+fn cmd_speed(args: &[&str]) {
+    let Some(arg) = args.first() else {
+        #[cfg(feature = "audio")]
+        info_f16n!("Speed: {:.2}x", crate::audio::get_speed());
+        #[cfg(not(feature = "audio"))]
+        warning_l10n!("Audio is disabled");
+        return;
+    };
+    let Ok(value) = arg.parse::<f32>() else {
+        error_f16n!("speed: invalid argument: {}", arg);
+        return;
+    };
+    if !value.is_finite() {
+        error_f16n!("speed: invalid argument: {}", arg);
+        return;
+    }
+    #[cfg(feature = "audio")]
+    {
+        if arg.starts_with('+') || arg.starts_with('-') {
+            crate::audio::adjust_speed(value);
+        } else {
+            let cur = crate::audio::get_speed();
+            crate::audio::adjust_speed(value - cur);
+        }
+        crate::audio::hint_speed_changed();
+        info_f16n!("Speed: {:.2}x", crate::audio::get_speed());
+    }
+    #[cfg(not(feature = "audio"))]
+    {
+        let _ = value;
+        warning_l10n!("Audio is disabled");
+    }
+}
+
 fn cmd_pause(_args: &[&str]) {
     avsync::pause();
 }
@@ -291,6 +326,11 @@ fn complete_seek(_args: &[&str], prefix: &str) -> Vec<String> {
 
 fn complete_volume(_args: &[&str], prefix: &str) -> Vec<String> {
     let suggestions = ["0", "25", "50", "75", "100", "150", "200"];
+    filter_suggestions(prefix, &suggestions)
+}
+
+fn complete_speed(_args: &[&str], prefix: &str) -> Vec<String> {
+    let suggestions = ["0.25", "0.5", "0.75", "1.0", "1.25", "1.5", "2.0", "3.0", "4.0"];
     filter_suggestions(prefix, &suggestions)
 }
 

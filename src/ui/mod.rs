@@ -406,6 +406,8 @@ fn render_overlay_text(wrap: &mut ContextWrapper) {
         #[cfg(feature = "audio")]
         "{}", f16n!("Volume: {}%", (audio::get_volume() * 100.0).round() as usize);
         #[cfg(feature = "audio")]
+        "{}", f16n!("Speed: {:.2}x [ ]", audio::get_speed());
+        #[cfg(feature = "audio")]
         "{}", f16n!("Audio Visualizer(w): {}", visualizer_status);
     );
 }

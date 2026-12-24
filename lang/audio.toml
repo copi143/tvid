@@ -82,6 +82,20 @@ it-it = 'Impossibile creare il ricampionatore'
 tr-tr = 'Yeniden örnekleyici oluşturulamadı'
 vi-vn = 'Không thể tạo bộ tái lấy mẫu'
 
+['Failed to create atempo filter graph, playing at normal speed']
+zh-cn = '创建 atempo 滤波器图失败，以正常速度播放'
+zh-tw = '建立 atempo 濾波器圖失敗，以正常速度播放'
+ja-jp = 'atempoフィルターグラフの作成に失敗しました。通常速度で再生します'
+fr-fr = 'Échec de la création du graphe de filtre atempo, lecture à vitesse normale'
+de-de = 'Fehler beim Erstellen des Atempo-Filtergraphen, Wiedergabe mit normaler Geschwindigkeit'
+es-es = 'Error al crear el gráfico de filtro atempo, reproduciendo a velocidad normal'
+ko-kr = 'atempo 필터 그래프 생성 실패, 정상 속도로 재생'
+pt-br = 'Falha ao criar gráfico de filtro atempo, reproduzindo em velocidade normal'
+ru-ru = 'Не удалось создать граф фильтра atempo, воспроизведение с нормальной скоростью'
+it-it = 'Impossibile creare il grafico del filtro atempo, riproduzione a velocità normale'
+tr-tr = 'atempo filtre grafiği oluşturulamadı, normal hızda oynatılıyor'
+vi-vn = 'Không thể tạo đồ thị bộ lọc atempo, đang phát ở tốc độ bình thường'
+
 ['resampler run failed']
 zh-cn = '重采样器运行失败'
 zh-tw = '重取樣器執行失敗'

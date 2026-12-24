@@ -221,7 +221,11 @@ played_time!(video_played_time_or_zero, video_played_time_or_none, video);
 
 /// 提示已经 seek 到指定时间点
 pub fn hint_seeked(ts: Duration) {
-    STATE.lock().set_time(ts);
+    let mut state = STATE.lock();
+    state.sync.replace(InnerState::new(ts));
+    state.audio.replace(InnerState::new(ts));
+    state.video.replace(InnerState::new(ts));
+    state.tick();
 }
 
 /// 提示同步模块，尝试同步音频播放时间

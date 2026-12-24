@@ -229,6 +229,31 @@ fn register_input_callbacks() {
         true
     });
 
+    #[cfg(feature = "audio")]
+    stdin::register_keypress_callback(Key::Normal('['), |_, _| {
+        audio::adjust_speed(-0.1);
+        audio::hint_speed_changed();
+        true
+    });
+    #[cfg(feature = "audio")]
+    stdin::register_keypress_callback(Key::Normal(']'), |_, _| {
+        audio::adjust_speed(0.1);
+        audio::hint_speed_changed();
+        true
+    });
+    #[cfg(feature = "audio")]
+    stdin::register_keypress_callback(Key::Normal('{'), |_, _| {
+        audio::adjust_speed(-0.5);
+        audio::hint_speed_changed();
+        true
+    });
+    #[cfg(feature = "audio")]
+    stdin::register_keypress_callback(Key::Normal('}'), |_, _| {
+        audio::adjust_speed(0.5);
+        audio::hint_speed_changed();
+        true
+    });
+
     stdin::register_keypress_callback(Key::Lower('c'), |_, _| {
         let mut ctx = render::RENDER_CONTEXT.lock();
         ctx.color_mode.switch_to_next();

@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use av::filter;
 use av::util::format::{Sample, sample::Type as SampleType};
 use av::util::frame::Audio as AudioFrame;
 use av::{ChannelLayout, software::resampling::context::Context as Resampler};
@@ -6,7 +7,6 @@ use cpal::SampleFormat;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use parking_lot::{Condvar, Mutex};
 use std::collections::VecDeque;
-use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -14,39 +14,72 @@ use crate::ffmpeg::{AUDIO_TIME_BASE, DECODER_WAKEUP, DECODER_WAKEUP_MUTEX};
 use crate::term::TERM_QUIT;
 use crate::{avsync, ffmpeg};
 
+use av::error::EAGAIN as AV_EAGAIN;
+
 static PLAYED_SAMPLES: AtomicU64 = AtomicU64::new(0);
 static AUDIO_SAMPLERATE: AtomicU64 = AtomicU64::new(0);
+static PLAYED_MEDIA_TIME: Mutex<Duration> = Mutex::new(Duration::ZERO);
+
+/// 当前播放速度 (0.25 ~ 4.0)
+static SPEED: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+
+pub fn get_speed() -> f32 {
+    f32::from_bits(SPEED.load(Ordering::Relaxed))
+}
+
+fn set_speed(value: f32) {
+    SPEED.store(value.to_bits(), Ordering::Relaxed);
+}
+
+pub fn adjust_speed(delta: f32) {
+    let cur = get_speed();
+    let new = (cur + delta).clamp(0.25, 4.0);
+    set_speed(new);
+}
+
+/// 速度变化时由外部通知音频模块，以重建 atempo 滤波器
+static SPEED_CHANGED: AtomicBool = AtomicBool::new(false);
+
+pub fn hint_speed_changed() {
+    SPEED_CHANGED.store(true, Ordering::SeqCst);
+}
 
 fn update_vtime(add_samples: u64) {
     if add_samples == 0 {
         return;
     }
-    let sn = PLAYED_SAMPLES.fetch_add(add_samples, Ordering::SeqCst);
+    PLAYED_SAMPLES.fetch_add(add_samples, Ordering::SeqCst);
     let sr = AUDIO_SAMPLERATE.load(Ordering::SeqCst);
     assert!(sr > 0, "samplerate should be set before update_vtime");
-    let secs = sn / sr;
-    let nanos = sn % sr * 1_000_000_000 / sr;
-    let vtime = Duration::new(secs, nanos as u32);
-    avsync::hint_audio_played_time(vtime);
+    let speed = get_speed() as f64;
+    let media_secs = add_samples as f64 * speed / sr as f64;
+    let mut media_time = PLAYED_MEDIA_TIME.lock();
+    *media_time += Duration::from_secs_f64(media_secs);
+    avsync::hint_audio_played_time(*media_time);
 }
 
 fn set_vtime(vtime: Duration) {
-    let sr = AUDIO_SAMPLERATE.load(Ordering::SeqCst);
-    assert!(sr > 0, "samplerate should be set before set_vtime");
-    let sn = vtime.as_secs() * sr + vtime.subsec_nanos() as u64 * sr / 1_000_000_000;
-    PLAYED_SAMPLES.store(sn, Ordering::SeqCst);
+    *PLAYED_MEDIA_TIME.lock() = vtime;
     avsync::hint_audio_played_time(vtime);
 }
 
 static HINT_SEEKED: AtomicBool = AtomicBool::new(false);
 
 /// 提示音频模块已经 seek 到指定时间点
-pub fn hint_seeked() {
+pub fn hint_seeked(ts: Duration) {
     HINT_SEEKED.store(true, Ordering::SeqCst);
+    AUDIO_BUFFER.lock().clear();
+    AUDIO_BUFFER_LEN.store(0, Ordering::SeqCst);
+    *PLAYED_MEDIA_TIME.lock() = ts;
+    PLAYED_SAMPLES.store(0, Ordering::SeqCst);
+    AUDIO_CONSUMED.notify_one();
 }
 
 struct AudioFrameWrapper {
+    /// 输出时间轴上的时间戳（用于跳帧检测）
     ts: Duration,
+    /// 媒体时间轴上的时间戳（用于音画同步）
+    media_ts: Duration,
     af: AudioFrame,
     cons: usize,
     prev_ts: Option<Duration>,
@@ -54,9 +87,10 @@ struct AudioFrameWrapper {
 }
 
 impl AudioFrameWrapper {
-    fn new(ts: Duration, af: AudioFrame) -> Self {
+    fn new(ts: Duration, media_ts: Duration, af: AudioFrame) -> Self {
         Self {
             ts,
+            media_ts,
             af,
             cons: 0,
             prev_ts: None,
@@ -65,7 +99,7 @@ impl AudioFrameWrapper {
     }
 
     fn timestamp(&self) -> Option<Duration> {
-        if self.cons == 0 { Some(self.ts) } else { None }
+        if self.cons == 0 { Some(self.media_ts) } else { None }
     }
 
     fn slice(&self) -> &[f32] {
@@ -285,6 +319,97 @@ fn build_cpal_stream(
     .map_err(|e| e.into())
 }
 
+fn pts_to_duration(pts: i64, base: av::Rational) -> Duration {
+    let pts = pts.max(0) as u64;
+    let base_num = base.0.max(0) as u64;
+    let base_den = base.1.max(1) as u64;
+    Duration::new(
+        pts * base_num / base_den,
+        (pts * base_num % base_den * 1_000_000_000 / base_den) as u32,
+    )
+}
+
+/// 创建 atempo 滤波器图
+fn create_atempo_graph(
+    speed: f32,
+    sample_rate: u32,
+    sample_fmt: &str,
+    channel_layout_bits: u64,
+    time_base: av::Rational,
+) -> Option<filter::Graph> {
+    let mut graph = filter::Graph::new();
+    let abuffer = filter::find("abuffer")?;
+    let aformat = filter::find("aformat")?;
+    let atempo = filter::find("atempo")?;
+    let abuffersink = filter::find("abuffersink")?;
+
+    let args = format!(
+        "time_base={tb_num}/{tb_den}:sample_rate={sr}:sample_fmt={fmt}:channel_layout=0x{layout:x}",
+        tb_num = time_base.0,
+        tb_den = time_base.1,
+        sr = sample_rate,
+        fmt = sample_fmt,
+        layout = channel_layout_bits,
+    );
+    let mut src = graph.add(&abuffer, "src", &args).ok()?;
+    // atempo 只原生支持 packed 格式，强制转换为 f32 packed，避免被自动转换成 s16
+    let mut fmt_filter = graph.add(&aformat, "fmt", "sample_fmts=flt").ok()?;
+
+    // 计算需要几个 atempo 级联（单级 0.5~2.0，总范围 0.25~4.0）
+    let (tempo1, tempo2) = if speed < 0.5 {
+        (0.5, (speed / 0.5).clamp(0.5, 1.0))
+    } else if speed > 2.0 {
+        (2.0, (speed / 2.0).clamp(1.0, 2.0))
+    } else {
+        (speed, 1.0)
+    };
+
+    let mut t1 = graph.add(&atempo, "t1", &format!("tempo={}", tempo1)).ok()?;
+    let mut sink = graph.add(&abuffersink, "sink", "").ok()?;
+
+    if (tempo2 - 1.0).abs() > 0.01 {
+        let mut t2 = graph.add(&atempo, "t2", &format!("tempo={}", tempo2)).ok()?;
+        src.link(0, &mut fmt_filter, 0);
+        fmt_filter.link(0, &mut t1, 0);
+        t1.link(0, &mut t2, 0);
+        t2.link(0, &mut sink, 0);
+    } else {
+        src.link(0, &mut fmt_filter, 0);
+        fmt_filter.link(0, &mut t1, 0);
+        t1.link(0, &mut sink, 0);
+    }
+
+    graph.validate().ok()?;
+    Some(graph)
+}
+
+/// 将解码后的音频帧通过 atempo 滤波器处理
+fn filter_audio_frame(
+    graph: &mut filter::Graph,
+    frame: &AudioFrame,
+    output_frames: &mut Vec<AudioFrame>,
+) -> bool {
+    let mut src = graph.get("src").expect("atempo graph missing src");
+    let mut sink = graph.get("sink").expect("atempo graph missing sink");
+
+    if src.source().add(&*frame).is_err() {
+        return false;
+    }
+
+    loop {
+        let mut out = AudioFrame::empty();
+        match sink.sink().frame(&mut *out) {
+            Ok(()) => {
+                output_frames.push(out);
+            }
+            Err(av::Error::Eof)
+            | Err(av::Error::Other { errno: AV_EAGAIN }) => break,
+            Err(_) => break,
+        }
+    }
+    true
+}
+
 /// 下一个要播放的音频帧
 ///
 /// ASSUME 永远只能在解码器处插入音频帧
@@ -332,13 +457,23 @@ pub fn audio_main() {
         }
     };
 
-    let mut resampler = MaybeUninit::uninit();
+    let mut resampler: Option<Resampler> = None;
 
     let mut resampler_format = None;
     let mut resampler_layout = None;
     let mut resampler_rate = None;
 
     let mut last_frametime = None;
+
+    // atempo 滤波器图状态
+    let mut atempo_graph: Option<filter::Graph> = None;
+    let mut last_filter_speed: f32 = 1.0;
+    let mut last_filter_fmt: Option<(u32, av::format::Sample, u64)> = None;
+    let mut filter_start_media: Option<Duration> = None;
+
+    let audio_time_base = AUDIO_TIME_BASE
+        .lock()
+        .unwrap_or(av::Rational(1, target_sample_rate as i32));
 
     while TERM_QUIT.load(Ordering::SeqCst) == false {
         let frame = {
@@ -357,59 +492,159 @@ pub fn audio_main() {
         *DECODER_WAKEUP_MUTEX.lock() = true;
         DECODER_WAKEUP.notify_one();
 
-        let frametime = {
-            let pts = frame.pts().unwrap();
-            let base = AUDIO_TIME_BASE.lock().unwrap();
-            Duration::new(
-                pts as u64 * base.0 as u64 / base.1 as u64,
-                (pts as u64 * base.0 as u64 % base.1 as u64 * 1_000_000_000 / base.1 as u64) as u32,
-            )
-        };
-
         if HINT_SEEKED.swap(false, Ordering::SeqCst) {
             AUDIO_BUFFER.lock().clear();
             AUDIO_BUFFER_LEN.store(0, Ordering::SeqCst);
+            atempo_graph = None;
+            last_filter_speed = 0.0;
+            filter_start_media = None;
+            resampler = None;
+            resampler_format = None;
+            resampler_layout = None;
+            resampler_rate = None;
         }
 
-        if Some(frame.format()) != resampler_format
-            || Some(frame.channel_layout()) != resampler_layout
-            || Some(frame.rate()) != resampler_rate
+        if SPEED_CHANGED.swap(false, Ordering::SeqCst) {
+            atempo_graph = None;
+            last_filter_speed = 0.0;
+            filter_start_media = None;
+            resampler = None;
+            resampler_format = None;
+            resampler_layout = None;
+            resampler_rate = None;
+        }
+
+        // 需要时重建 atempo 滤波器图
+        let speed = get_speed();
+        let use_filter = (speed - 1.0).abs() > 0.001;
+        let fmt = (frame.rate(), frame.format(), frame.channel_layout().bits());
+        if !use_filter {
+            atempo_graph = None;
+            last_filter_speed = speed;
+            last_filter_fmt = Some(fmt);
+            filter_start_media = None;
+        } else if atempo_graph.is_none()
+            || speed != last_filter_speed
+            || Some(fmt) != last_filter_fmt
         {
-            resampler = MaybeUninit::new(
-                Resampler::get(
-                    frame.format(),
-                    frame.channel_layout(),
-                    frame.rate(),
-                    target_sample_fmt,
-                    target_channel_layout,
-                    target_sample_rate,
-                )
-                .context(l10n!("Could not create resampler"))
-                .unwrap(),
+            last_filter_speed = speed;
+            last_filter_fmt = Some(fmt);
+            filter_start_media = None;
+            atempo_graph = create_atempo_graph(
+                speed,
+                frame.rate(),
+                frame.format().name(),
+                fmt.2,
+                audio_time_base,
             );
-            resampler_format = Some(frame.format());
-            resampler_layout = Some(frame.channel_layout());
-            resampler_rate = Some(frame.rate());
+            if atempo_graph.is_none() {
+                warning_l10n!("Failed to create atempo filter graph, playing at normal speed");
+                set_speed(1.0);
+                last_filter_speed = 1.0;
+            }
         }
 
-        let mut converted = AudioFrame::empty();
-        unsafe { resampler.assume_init_mut() }
-            .run(&frame, &mut converted)
-            .context(l10n!("resampler run failed"))
-            .unwrap();
+        // 将解码后的帧通过 atempo 滤波器处理，并计算输出时间轴与媒体时间轴的时间戳
+        let mut filtered_frames: Vec<(AudioFrame, Duration, Duration)> = Vec::new();
+        let mut filter_failed = false;
+        if let Some(graph) = atempo_graph.as_mut() {
+            let mut outputs = Vec::new();
+            if filter_audio_frame(graph, &frame, &mut outputs) {
+                let in_pts = frame.pts().map(|pts| pts_to_duration(pts, audio_time_base));
+                if filter_start_media.is_none() {
+                    filter_start_media = Some(in_pts.unwrap_or(Duration::ZERO));
+                }
+                let start = filter_start_media.unwrap();
+                let mut fallback_elapsed = Duration::ZERO;
+                for out in outputs {
+                    let out_duration = Duration::from_secs_f64(
+                        out.samples() as f64 / out.rate().max(1) as f64,
+                    );
+                    let output_ts = match out.pts() {
+                        Some(pts) => pts_to_duration(pts, audio_time_base),
+                        None => start + fallback_elapsed,
+                    };
+                    let elapsed = output_ts.saturating_sub(start);
+                    let media_ts =
+                        start + Duration::from_secs_f64(elapsed.as_secs_f64() * speed as f64);
+                    fallback_elapsed = elapsed + out_duration;
+                    filtered_frames.push((out, output_ts, media_ts));
+                }
+            } else {
+                filter_failed = true;
+            }
+        }
+        if filter_failed || atempo_graph.is_none() {
+            if filter_failed {
+                warning_l10n!("Failed to create atempo filter graph, playing at normal speed");
+                atempo_graph = None;
+                set_speed(1.0);
+                last_filter_speed = 1.0;
+                filter_start_media = None;
+            }
+            let ts = frame
+                .pts()
+                .map(|pts| pts_to_duration(pts, audio_time_base))
+                .unwrap_or(Duration::ZERO);
+            filtered_frames.push((frame, ts, ts));
+        }
 
-        AUDIO_BUFFER_LEN.fetch_add(converted.samples(), Ordering::SeqCst);
+        for (filtered, output_ts, media_ts) in &filtered_frames {
+            if resampler.is_none()
+                || Some(filtered.format()) != resampler_format
+                || Some(filtered.channel_layout()) != resampler_layout
+                || Some(filtered.rate()) != resampler_rate
+            {
+                resampler = Some(
+                    Resampler::get(
+                        filtered.format(),
+                        filtered.channel_layout(),
+                        filtered.rate(),
+                        target_sample_fmt,
+                        target_channel_layout,
+                        target_sample_rate,
+                    )
+                    .context(l10n!("Could not create resampler"))
+                    .unwrap(),
+                );
+                resampler_format = Some(filtered.format());
+                resampler_layout = Some(filtered.channel_layout());
+                resampler_rate = Some(filtered.rate());
+            }
 
-        let mut buf = AUDIO_BUFFER.lock();
-        buf.back_mut().map(|w| w.next_ts = Some(frametime));
-        buf.push_back(AudioFrameWrapper::new(frametime, converted));
-        buf.back_mut().map(|w| w.prev_ts = last_frametime);
-        last_frametime = Some(frametime);
+            let resampler = resampler.as_mut().unwrap();
+            let in_rate = filtered.rate().max(1) as u64;
+            let out_rate = target_sample_rate as u64;
+            let delay_out = resampler
+                .delay()
+                .map(|d| d.output.max(0) as u64)
+                .unwrap_or(0);
+            let out_samples = (((filtered.samples() as u64 * out_rate + in_rate - 1) / in_rate
+                + delay_out
+                + 1) as usize)
+                .max(1);
+            let mut converted =
+                AudioFrame::new(target_sample_fmt, out_samples, target_channel_layout);
+            resampler
+                .run(filtered, &mut converted)
+                .context(l10n!("resampler run failed"))
+                .unwrap();
 
-        let buflen = || AUDIO_BUFFER_LEN.load(Ordering::SeqCst);
-        let maxbuf = || (CPAL_BUFFER_LEN.load(Ordering::SeqCst) * 2).max(1024);
-        while buflen() > maxbuf() && TERM_QUIT.load(Ordering::SeqCst) == false {
-            AUDIO_CONSUMED.wait_for(&mut buf, Duration::from_millis(20));
+            let mut buf = AUDIO_BUFFER.lock();
+            if HINT_SEEKED.load(Ordering::SeqCst) {
+                break;
+            }
+            AUDIO_BUFFER_LEN.fetch_add(converted.samples(), Ordering::SeqCst);
+            buf.back_mut().map(|w| w.next_ts = Some(*output_ts));
+            buf.push_back(AudioFrameWrapper::new(*output_ts, *media_ts, converted));
+            buf.back_mut().map(|w| w.prev_ts = last_frametime);
+            last_frametime = Some(*output_ts);
+
+            let buflen = || AUDIO_BUFFER_LEN.load(Ordering::SeqCst);
+            let maxbuf = || (CPAL_BUFFER_LEN.load(Ordering::SeqCst) * 2).max(1024);
+            while buflen() > maxbuf() && TERM_QUIT.load(Ordering::SeqCst) == false {
+                AUDIO_CONSUMED.wait_for(&mut buf, Duration::from_millis(20));
+            }
         }
     }
 
