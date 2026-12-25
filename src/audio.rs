@@ -19,6 +19,17 @@ use av::error::EAGAIN as AV_EAGAIN;
 static PLAYED_SAMPLES: AtomicU64 = AtomicU64::new(0);
 static AUDIO_SAMPLERATE: AtomicU64 = AtomicU64::new(0);
 static PLAYED_MEDIA_TIME: Mutex<Duration> = Mutex::new(Duration::ZERO);
+static AUDIO_OUTPUT_LATENCY_NS: AtomicU64 = AtomicU64::new(0);
+
+const MAX_OUTPUT_LATENCY: Duration = Duration::from_secs(2);
+
+fn output_latency() -> Duration {
+    Duration::from_nanos(AUDIO_OUTPUT_LATENCY_NS.load(Ordering::Relaxed))
+}
+
+fn compensated_audio_time(media_time: Duration) -> Duration {
+    media_time.saturating_sub(output_latency())
+}
 
 /// 当前播放速度 (0.25 ~ 4.0)
 static SPEED: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
@@ -55,12 +66,12 @@ fn update_vtime(add_samples: u64) {
     let media_secs = add_samples as f64 * speed / sr as f64;
     let mut media_time = PLAYED_MEDIA_TIME.lock();
     *media_time += Duration::from_secs_f64(media_secs);
-    avsync::hint_audio_played_time(*media_time);
+    avsync::hint_audio_played_time(compensated_audio_time(*media_time));
 }
 
 fn set_vtime(vtime: Duration) {
     *PLAYED_MEDIA_TIME.lock() = vtime;
-    avsync::hint_audio_played_time(vtime);
+    avsync::hint_audio_played_time(compensated_audio_time(vtime));
 }
 
 static HINT_SEEKED: AtomicBool = AtomicBool::new(false);
@@ -72,6 +83,7 @@ pub fn hint_seeked(ts: Duration) {
     AUDIO_BUFFER_LEN.store(0, Ordering::SeqCst);
     *PLAYED_MEDIA_TIME.lock() = ts;
     PLAYED_SAMPLES.store(0, Ordering::SeqCst);
+    avsync::hint_audio_played_time(compensated_audio_time(ts));
     AUDIO_CONSUMED.notify_one();
 }
 
@@ -165,10 +177,19 @@ pub fn adjust_volume(delta: f32) {
 
 macro_rules! data_callback {
     ($channels:expr, $ty:ty, $default:expr, $expr:expr) => {
-        move |data: &mut [$ty], _| {
+        move |data: &mut [$ty], info: &cpal::OutputCallbackInfo| {
             let channels = $channels;
             assert!(data.len() != 0);
             assert!(data.len() % channels as usize == 0);
+            let timestamp = info.timestamp();
+            let latency = timestamp
+                .playback
+                .saturating_duration_since(timestamp.callback)
+                .min(MAX_OUTPUT_LATENCY);
+            AUDIO_OUTPUT_LATENCY_NS.store(
+                latency.as_nanos().min(u64::MAX as u128) as u64,
+                Ordering::Relaxed,
+            );
             CPAL_BUFFER_LEN.store(data.len() / channels as usize, Ordering::SeqCst);
             if avsync::is_paused() {
                 data.fill($default);
@@ -650,5 +671,27 @@ pub fn audio_main() {
 
     while AUDIO_BUFFER.lock().len() > 0 && TERM_QUIT.load(Ordering::SeqCst) == false {
         std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn latency_compensation() {
+        AUDIO_OUTPUT_LATENCY_NS.store(
+            Duration::from_millis(30).as_nanos() as u64,
+            Ordering::SeqCst,
+        );
+        assert_eq!(
+            compensated_audio_time(Duration::from_millis(100)),
+            Duration::from_millis(70)
+        );
+        assert_eq!(
+            compensated_audio_time(Duration::from_millis(10)),
+            Duration::ZERO
+        );
+        AUDIO_OUTPUT_LATENCY_NS.store(0, Ordering::SeqCst);
     }
 }

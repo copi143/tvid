@@ -423,10 +423,9 @@ fn do_seek(
 
     #[cfg(feature = "video")]
     video::hint_seeked();
+    avsync::hint_seeked(seek_time);
     #[cfg(feature = "audio")]
     audio::hint_seeked(seek_time);
-
-    avsync::hint_seeked(seek_time);
 
     ret >= 0
 }
