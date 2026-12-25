@@ -22,13 +22,16 @@ pub static VIDEO_FRAME: Mutex<Option<VideoFrame>> = Mutex::new(None);
 pub static VIDEO_FRAME_SIG: Condvar = Condvar::new();
 
 static HINT_SEEKED: AtomicBool = AtomicBool::new(false);
+static SEEK_TARGET: Mutex<Option<Duration>> = Mutex::new(None);
 
 /// 提示视频模块已经 seek 到指定时间点
-pub fn hint_seeked() {
+pub fn hint_seeked(ts: Duration) {
+    *SEEK_TARGET.lock() = Some(ts);
     HINT_SEEKED.store(true, Ordering::SeqCst);
 }
 
 pub fn video_main() {
+    let mut seek_target: Option<Duration> = None;
     let mut scaler = None;
     let mut scaler_format = None;
     let mut scaler_src_width = 0;
@@ -65,10 +68,20 @@ pub fn video_main() {
             Duration::ZERO
         };
 
-        // 为了防止视频卡死，seek 永远播放一帧旧的画面
         let seeked = HINT_SEEKED.swap(false, Ordering::SeqCst);
+        if seeked {
+            seek_target = *SEEK_TARGET.lock();
+        }
+        let mut reached_seek_target = false;
+        if let Some(target) = seek_target {
+            if frametime < target {
+                continue;
+            }
+            seek_target = None;
+            reached_seek_target = true;
+        }
         let played = played_time_or_zero();
-        if !seeked && frametime + Duration::from_millis(100) < played {
+        if !seeked && !reached_seek_target && frametime + Duration::from_millis(100) < played {
             debug_f16n!(
                 "Video frame too late: frame time {:?}, played time {:?}",
                 frametime,

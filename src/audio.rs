@@ -75,9 +75,11 @@ fn set_vtime(vtime: Duration) {
 }
 
 static HINT_SEEKED: AtomicBool = AtomicBool::new(false);
+static SEEK_TARGET: Mutex<Option<Duration>> = Mutex::new(None);
 
 /// 提示音频模块已经 seek 到指定时间点
 pub fn hint_seeked(ts: Duration) {
+    *SEEK_TARGET.lock() = Some(ts);
     HINT_SEEKED.store(true, Ordering::SeqCst);
     AUDIO_BUFFER.lock().clear();
     AUDIO_BUFFER_LEN.store(0, Ordering::SeqCst);
@@ -485,6 +487,7 @@ pub fn audio_main() {
     let mut resampler_rate = None;
 
     let mut last_frametime = None;
+    let mut seek_target: Option<Duration> = None;
 
     // atempo 滤波器图状态
     let mut atempo_graph: Option<filter::Graph> = None;
@@ -523,6 +526,7 @@ pub fn audio_main() {
             resampler_format = None;
             resampler_layout = None;
             resampler_rate = None;
+            seek_target = *SEEK_TARGET.lock();
         }
 
         if SPEED_CHANGED.swap(false, Ordering::SeqCst) {
@@ -611,6 +615,15 @@ pub fn audio_main() {
         }
 
         for (filtered, output_ts, media_ts) in &filtered_frames {
+            if let Some(target) = seek_target {
+                let media_duration = Duration::from_secs_f64(
+                    filtered.samples() as f64 / filtered.rate().max(1) as f64 * speed as f64,
+                );
+                if *media_ts + media_duration <= target {
+                    continue;
+                }
+            }
+
             if resampler.is_none()
                 || Some(filtered.format()) != resampler_format
                 || Some(filtered.channel_layout()) != resampler_layout
@@ -651,13 +664,30 @@ pub fn audio_main() {
                 .context(l10n!("resampler run failed"))
                 .unwrap();
 
+            let mut wrapper = AudioFrameWrapper::new(*output_ts, *media_ts, converted);
+            let mut added_samples = wrapper.af.samples();
+            if let Some(target) = seek_target {
+                if *media_ts < target {
+                    let offset_media = target - *media_ts;
+                    let offset_samples = (offset_media.as_secs_f64() * target_sample_rate as f64
+                        / speed as f64)
+                        .round() as usize;
+                    if offset_samples >= wrapper.af.samples() {
+                        continue;
+                    }
+                    wrapper.cons = offset_samples * target_channels as usize;
+                    added_samples -= offset_samples;
+                }
+                seek_target = None;
+            }
+
             let mut buf = AUDIO_BUFFER.lock();
             if HINT_SEEKED.load(Ordering::SeqCst) {
                 break;
             }
-            AUDIO_BUFFER_LEN.fetch_add(converted.samples(), Ordering::SeqCst);
+            AUDIO_BUFFER_LEN.fetch_add(added_samples, Ordering::SeqCst);
             buf.back_mut().map(|w| w.next_ts = Some(*output_ts));
-            buf.push_back(AudioFrameWrapper::new(*output_ts, *media_ts, converted));
+            buf.push_back(wrapper);
             buf.back_mut().map(|w| w.prev_ts = last_frametime);
             last_frametime = Some(*output_ts);
 

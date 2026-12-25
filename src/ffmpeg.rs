@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use av::codec::context::Context as AVCCtx;
 use av::decoder::{Audio as AudioDecoder, Subtitle as SubtitleDecoder, Video as VideoDecoder};
-use av::ffi::{AV_TIME_BASE, av_read_frame, av_seek_frame};
+use av::ffi::{AV_TIME_BASE, AVSEEK_FLAG_BACKWARD, av_read_frame, av_seek_frame};
 use av::format::context::Input;
 use av::packet::Mut as _;
 use av::util::frame::{Audio as AudioFrame, video::Video as VideoFrame};
@@ -404,7 +404,7 @@ fn do_seek(
     let now = || avsync::played_time_or_zero().as_secs_f64();
     let ts = (if abs { off } else { now() + off } * AV_TIME_BASE as f64) as i64;
     let ts = ts.max(0);
-    let ret = unsafe { av_seek_frame(ictx.as_mut_ptr(), -1, ts, 0) };
+    let ret = unsafe { av_seek_frame(ictx.as_mut_ptr(), -1, ts, AVSEEK_FLAG_BACKWARD) };
 
     // 清除还没处理的音频和视频包
     video_queue.clear();
@@ -419,10 +419,12 @@ fn do_seek(
     #[cfg(feature = "audio")]
     let _ = AUDIO_FRAME.lock().take();
 
-    let seek_time = Duration::from_secs_f64(ts as f64 / AV_TIME_BASE as f64);
-
+    let seek_time = Duration::new(
+        ts as u64 / AV_TIME_BASE as u64,
+        (ts as u64 % AV_TIME_BASE as u64 * 1_000_000_000 / AV_TIME_BASE as u64) as u32,
+    );
     #[cfg(feature = "video")]
-    video::hint_seeked();
+    video::hint_seeked(seek_time);
     avsync::hint_seeked(seek_time);
     #[cfg(feature = "audio")]
     audio::hint_seeked(seek_time);
