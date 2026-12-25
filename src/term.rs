@@ -140,7 +140,7 @@ pub fn init() {
     if unsafe { libc::tcgetattr(STDIN_FILENO, termios.as_mut_ptr()) } == 0 {
         let mut termios = unsafe { termios.assume_init() };
         ORIG_TERMIOS.lock().replace(termios);
-        termios.c_lflag &= !(libc::ECHO | libc::ICANON);
+        unsafe { libc::cfmakeraw(&mut termios) };
         termios.c_cc[libc::VMIN] = 0;
         termios.c_cc[libc::VTIME] = 1;
         unsafe { libc::tcsetattr(STDIN_FILENO, libc::TCSANOW, &termios) };

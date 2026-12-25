@@ -295,6 +295,14 @@ fn register_input_callbacks() {
     ui::register_input_callbacks();
     #[cfg(feature = "command")]
     command::register_input_callbacks();
+    stdin::register_keypress_callback(Key::Ctrl('c'), |id, _| {
+        if id == 0 {
+            term::request_quit();
+            true
+        } else {
+            false
+        }
+    });
 }
 
 static APP_START_TIME: OnceLock<Instant> = OnceLock::new();
