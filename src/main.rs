@@ -233,25 +233,25 @@ fn register_input_callbacks() {
 
     #[cfg(feature = "audio")]
     stdin::register_keypress_callback(Key::Normal('['), |_, _| {
-        audio::adjust_speed(-0.1);
+        audio::adjust_speed(-0.05);
         audio::hint_speed_changed();
         true
     });
     #[cfg(feature = "audio")]
     stdin::register_keypress_callback(Key::Normal(']'), |_, _| {
-        audio::adjust_speed(0.1);
+        audio::adjust_speed(0.05);
         audio::hint_speed_changed();
         true
     });
     #[cfg(feature = "audio")]
     stdin::register_keypress_callback(Key::Normal('{'), |_, _| {
-        audio::adjust_speed(-0.5);
+        audio::adjust_speed(-0.1);
         audio::hint_speed_changed();
         true
     });
     #[cfg(feature = "audio")]
     stdin::register_keypress_callback(Key::Normal('}'), |_, _| {
-        audio::adjust_speed(0.5);
+        audio::adjust_speed(0.1);
         audio::hint_speed_changed();
         true
     });
