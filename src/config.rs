@@ -33,8 +33,8 @@ const CONFIG_FILE: &str = "tvid.toml";
 const PLAYLIST_FILE: &str = "playlist.txt";
 const PLAYLIST_SUBDIR: &str = "playlists";
 
-const DEFAULT_CONFIG_DATA: &[u8] = include_bytes!("tvid.toml");
-const DEFAULT_PLAYLIST_DATA: &[u8] = include_bytes!("playlist.txt");
+const DEFAULT_CONFIG_DATA: &[u8] = include_bytes!("data/tvid.toml");
+const DEFAULT_PLAYLIST_DATA: &[u8] = include_bytes!("data/playlist.txt");
 
 pub static CONFIG: Mutex<Config> = Mutex::new(Config::new());
 

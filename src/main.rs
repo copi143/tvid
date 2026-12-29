@@ -5,7 +5,6 @@
 #![expect(clippy::iter_nth_zero)]
 #![expect(clippy::len_zero)]
 #![expect(clippy::partialeq_to_none)]
-#![expect(clippy::option_map_unit_fn)]
 #![deny(unused_must_use)]
 
 #[cfg(feature = "i18n")]
@@ -21,9 +20,8 @@ macro_rules! usemod {
 use anyhow::{Context, Result};
 use clap::Parser;
 use data_classes::{ToNext as _, ToPrev as _};
-use parking_lot::Mutex;
 use std::env;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, OnceLock};
 use std::time::Instant;
 use tokio::runtime::Runtime;
@@ -111,8 +109,7 @@ macro_rules! eprintlns {
     }};
 }
 
-fn print_no_playlist(program_name: &str) {
-    let divider = "-".repeat(term::get_winsize().map(|w| w.col as usize).unwrap_or(80));
+fn print_version_info() {
     let version = env!("CARGO_PKG_VERSION");
     let repo = format_link(env!("CARGO_PKG_REPOSITORY"), env!("CARGO_PKG_REPOSITORY"));
     #[rustfmt::skip]
@@ -120,9 +117,6 @@ fn print_no_playlist(program_name: &str) {
         .replace("MIT", &format_link("MIT", "https://choosealicense.com/licenses/mit/"))
         .replace("Apache-2.0", &format_link("Apache-2.0", "https://choosealicense.com/licenses/apache-2.0/"));
     eprintlns!(
-        "{}", l10n!("No input files as playlist.");
-        "{}", f16n!("Usage: {} <input> [input] ...", program_name);
-        "{}", divider;
         "{}", l10n!("tvid - Terminal Video Player");
         "{}", f16n!("version: {}", version);
         "{}", f16n!("repo: {}", repo);
@@ -130,25 +124,26 @@ fn print_no_playlist(program_name: &str) {
     );
 }
 
-const TVID_LOGO_BASE64: &str = include_str!("tvid.min.svg.base64");
+fn print_no_playlist(program_name: &str) {
+    let divider = "-".repeat(term::get_winsize().map(|w| w.col as usize).unwrap_or(80));
+    eprintlns!(
+        "{}", l10n!("No input files as playlist.");
+        "{}", f16n!("Usage: {} <input> [input] ...", program_name);
+        "{}", divider;
+    );
+    print_version_info();
+}
+
+const TVID_LOGO_BASE64: &str = include_str!("data/tvid.min.svg.base64");
 
 fn print_help(program_name: &str) {
-    let version = env!("CARGO_PKG_VERSION");
-    let repo = format_link(env!("CARGO_PKG_REPOSITORY"), env!("CARGO_PKG_REPOSITORY"));
-    #[rustfmt::skip]
-    let license = env!("CARGO_PKG_LICENSE")
-        .replace("MIT", &format_link("MIT", "https://choosealicense.com/licenses/mit/"))
-        .replace("Apache-2.0", &format_link("Apache-2.0", "https://choosealicense.com/licenses/apache-2.0/"));
     eprintln!(
         "\x1b]1337;File=inline=1;size={}:{}\x1b\\",
         TVID_LOGO_BASE64.len(),
         TVID_LOGO_BASE64,
     );
+    print_version_info();
     eprintlns!(
-        "{}", l10n!("tvid - Terminal Video Player");
-        "{}", f16n!("version: {}", version);
-        "{}", f16n!("repo: {}", repo);
-        "{}", f16n!("license: {}", license);
         "";
         "{}", f16n!("Usage: {} <input> [input] ...", program_name);
         "";
@@ -194,8 +189,38 @@ struct CliArgs {
     playlist: Option<String>,
 }
 
-static SEEK_SMALL_STEP: Mutex<f64> = Mutex::new(5.0);
-static SEEK_LARGE_STEP: Mutex<f64> = Mutex::new(30.0);
+static SEEK_SMALL_STEP_BITS: AtomicU64 = AtomicU64::new((5.0_f64).to_bits());
+static SEEK_LARGE_STEP_BITS: AtomicU64 = AtomicU64::new((30.0_f64).to_bits());
+
+fn cycle_color_mode(next: bool) {
+    let mut ctx = render::RENDER_CONTEXT.lock();
+    if next {
+        ctx.color_mode.switch_to_next();
+    } else {
+        ctx.color_mode.switch_to_prev();
+    }
+    let (fppc_x, fppc_y) = ctx.color_mode.fppc();
+    ctx.update_fppc(fppc_x, fppc_y);
+    ctx.force_flush_next();
+}
+
+#[inline(always)]
+fn register_seek_callback(key: Key, step: &'static AtomicU64, sign: f64) {
+    stdin::register_keypress_callback(key, move |_, _| {
+        seek_request_relative(sign * f64::from_bits(step.load(Ordering::Relaxed)));
+        true
+    });
+}
+
+#[inline(always)]
+#[cfg(feature = "audio")]
+fn register_speed_callback(key: Key, delta: f32) {
+    stdin::register_keypress_callback(key, move |_, _| {
+        audio::adjust_speed(delta);
+        audio::hint_speed_changed();
+        true
+    });
+}
 
 fn register_input_callbacks() {
     stdin::register_keypress_callback(Key::Escape, |_, _| {
@@ -232,64 +257,27 @@ fn register_input_callbacks() {
     });
 
     #[cfg(feature = "audio")]
-    stdin::register_keypress_callback(Key::Normal('['), |_, _| {
-        audio::adjust_speed(-0.05);
-        audio::hint_speed_changed();
-        true
-    });
-    #[cfg(feature = "audio")]
-    stdin::register_keypress_callback(Key::Normal(']'), |_, _| {
-        audio::adjust_speed(0.05);
-        audio::hint_speed_changed();
-        true
-    });
-    #[cfg(feature = "audio")]
-    stdin::register_keypress_callback(Key::Normal('{'), |_, _| {
-        audio::adjust_speed(-0.1);
-        audio::hint_speed_changed();
-        true
-    });
-    #[cfg(feature = "audio")]
-    stdin::register_keypress_callback(Key::Normal('}'), |_, _| {
-        audio::adjust_speed(0.1);
-        audio::hint_speed_changed();
-        true
-    });
+    {
+        register_speed_callback(Key::Normal('['), -0.05);
+        register_speed_callback(Key::Normal(']'), 0.05);
+        register_speed_callback(Key::Normal('{'), -0.1);
+        register_speed_callback(Key::Normal('}'), 0.1);
+    }
 
     stdin::register_keypress_callback(Key::Lower('c'), |_, _| {
-        let mut ctx = render::RENDER_CONTEXT.lock();
-        ctx.color_mode.switch_to_next();
-        let (fppc_x, fppc_y) = ctx.color_mode.fppc();
-        ctx.update_fppc(fppc_x, fppc_y);
-        ctx.force_flush_next();
+        cycle_color_mode(true);
         true
     });
 
     stdin::register_keypress_callback(Key::Upper('c'), |_, _| {
-        let mut ctx = render::RENDER_CONTEXT.lock();
-        ctx.color_mode.switch_to_prev();
-        let (fppc_x, fppc_y) = ctx.color_mode.fppc();
-        ctx.update_fppc(fppc_x, fppc_y);
-        ctx.force_flush_next();
+        cycle_color_mode(false);
         true
     });
 
-    stdin::register_keypress_callback(Key::Up, |_, _| {
-        seek_request_relative(-*SEEK_LARGE_STEP.lock());
-        true
-    });
-    stdin::register_keypress_callback(Key::Down, |_, _| {
-        seek_request_relative(*SEEK_LARGE_STEP.lock());
-        true
-    });
-    stdin::register_keypress_callback(Key::Left, |_, _| {
-        seek_request_relative(-*SEEK_SMALL_STEP.lock());
-        true
-    });
-    stdin::register_keypress_callback(Key::Right, |_, _| {
-        seek_request_relative(*SEEK_SMALL_STEP.lock());
-        true
-    });
+    register_seek_callback(Key::Up, &SEEK_LARGE_STEP_BITS, -1.0);
+    register_seek_callback(Key::Down, &SEEK_LARGE_STEP_BITS, 1.0);
+    register_seek_callback(Key::Left, &SEEK_SMALL_STEP_BITS, -1.0);
+    register_seek_callback(Key::Right, &SEEK_SMALL_STEP_BITS, 1.0);
 
     playlist::register_keypress_callbacks();
     ui::register_input_callbacks();
@@ -337,8 +325,8 @@ fn main() -> Result<()> {
     });
 
     let cli = CliArgs::parse();
-    *SEEK_SMALL_STEP.lock() = cli.seek_small;
-    *SEEK_LARGE_STEP.lock() = cli.seek_large;
+    SEEK_SMALL_STEP_BITS.store(cli.seek_small.to_bits(), Ordering::Relaxed);
+    SEEK_LARGE_STEP_BITS.store(cli.seek_large.to_bits(), Ordering::Relaxed);
 
     #[cfg(feature = "config")]
     {

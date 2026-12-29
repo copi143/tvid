@@ -113,6 +113,77 @@ pub fn seek_request_absolute(sec: f64) {
     DECODER_WAKEUP.notify_one();
 }
 
+pub fn pts_to_duration(pts: i64, base: av::Rational) -> Duration {
+    let pts = pts.max(0) as u64;
+    let base_num = base.0.max(0) as u64;
+    let base_den = base.1.max(1) as u64;
+    Duration::new(
+        pts * base_num / base_den,
+        (pts * base_num % base_den * 1_000_000_000 / base_den) as u32,
+    )
+}
+
+type DecoderStream<D> = (Option<D>, Option<av::Rational>, Option<av::Rational>);
+
+fn open_video_decoder(ictx: &Input, index: isize) -> Result<DecoderStream<VideoDecoder>> {
+    if index < 0 {
+        return Ok((None, None, None));
+    }
+    let Some(stream) = ictx.stream(index as usize) else {
+        error!("video stream index is valid, so stream must exist");
+        fatal_l10n!("What happened with FFmpeg?");
+    };
+    let codec_ctx = AVCCtx::from_parameters(stream.parameters()).context(l10n!("video decoder"))?;
+    let codec = codec_ctx
+        .decoder()
+        .video()
+        .context(l10n!("video decoder"))?;
+    Ok((
+        Some(codec),
+        Some(stream.time_base()),
+        Some(stream.avg_frame_rate()),
+    ))
+}
+
+fn open_audio_decoder(ictx: &Input, index: isize) -> Result<DecoderStream<AudioDecoder>> {
+    if index < 0 {
+        return Ok((None, None, None));
+    }
+    let Some(stream) = ictx.stream(index as usize) else {
+        error!("audio stream index is valid, so stream must exist");
+        fatal_l10n!("What happened with FFmpeg?");
+    };
+    let codec_ctx = AVCCtx::from_parameters(stream.parameters()).context(l10n!("audio decoder"))?;
+    let codec = codec_ctx
+        .decoder()
+        .audio()
+        .context(l10n!("audio decoder"))?;
+    Ok((
+        Some(codec),
+        Some(stream.time_base()),
+        Some(stream.avg_frame_rate()),
+    ))
+}
+
+fn open_subtitle_decoder(
+    ictx: &Input,
+    index: isize,
+) -> Result<(Option<SubtitleDecoder>, Option<av::Rational>)> {
+    if index < 0 {
+        return Ok((None, None));
+    }
+    let stream = ictx
+        .stream(index as usize)
+        .context(l10n!("subtitle stream"))?;
+    let codec_ctx =
+        AVCCtx::from_parameters(stream.parameters()).context(l10n!("subtitle decoder"))?;
+    let codec = codec_ctx
+        .decoder()
+        .subtitle()
+        .context(l10n!("subtitle decoder"))?;
+    Ok((Some(codec), Some(stream.time_base())))
+}
+
 #[allow(unused_variables, unused_mut, unused_assignments)]
 pub fn decode_main(path: &str) -> Result<bool> {
     let Ok(mut ictx) = av::format::input(path) else {
@@ -147,60 +218,14 @@ pub fn decode_main(path: &str) -> Result<bool> {
         return Ok(true);
     }
 
-    let (mut video_decoder, video_timebase, video_rate) = if video_stream_index >= 0 {
-        let Some(stream) = ictx.stream(video_stream_index as usize) else {
-            error!("video stream index is valid, so stream must exist");
-            fatal_l10n!("What happened with FFmpeg?");
-        };
-        let codec_ctx =
-            AVCCtx::from_parameters(stream.parameters()).context(l10n!("video decoder"))?;
-        let codec = codec_ctx
-            .decoder()
-            .video()
-            .context(l10n!("video decoder"))?;
-        (
-            Some(codec),
-            Some(stream.time_base()),
-            Some(stream.avg_frame_rate()),
-        )
-    } else {
-        (None, None, None)
-    };
+    let (mut video_decoder, video_timebase, video_rate) =
+        open_video_decoder(&ictx, video_stream_index)?;
 
-    let (mut audio_decoder, audio_timebase, audio_rate) = if audio_stream_index >= 0 {
-        let Some(stream) = ictx.stream(audio_stream_index as usize) else {
-            error!("audio stream index is valid, so stream must exist");
-            fatal_l10n!("What happened with FFmpeg?");
-        };
-        let codec_ctx =
-            AVCCtx::from_parameters(stream.parameters()).context(l10n!("audio decoder"))?;
-        let codec = codec_ctx
-            .decoder()
-            .audio()
-            .context(l10n!("audio decoder"))?;
-        (
-            Some(codec),
-            Some(stream.time_base()),
-            Some(stream.avg_frame_rate()),
-        )
-    } else {
-        (None, None, None)
-    };
+    let (mut audio_decoder, audio_timebase, audio_rate) =
+        open_audio_decoder(&ictx, audio_stream_index)?;
 
-    let (mut subtitle_decoder, subtitle_timebase) = if subtitle_stream_index >= 0 {
-        let stream = ictx
-            .stream(subtitle_stream_index as usize)
-            .context(l10n!("subtitle stream"))?;
-        let codec_ctx =
-            AVCCtx::from_parameters(stream.parameters()).context(l10n!("subtitle decoder"))?;
-        let codec = codec_ctx
-            .decoder()
-            .subtitle()
-            .context(l10n!("subtitle decoder"))?;
-        (Some(codec), Some(stream.time_base()))
-    } else {
-        (None, None)
-    };
+    let (mut subtitle_decoder, subtitle_timebase) =
+        open_subtitle_decoder(&ictx, subtitle_stream_index)?;
 
     if let (Some(video_timebase), Some(video_rate)) = (video_timebase, video_rate) {
         VIDEO_TIME_BASE.lock().replace(video_timebase);
@@ -231,10 +256,7 @@ pub fn decode_main(path: &str) -> Result<bool> {
 
     let duration = ictx.duration();
     let duration = if duration > 0 {
-        Duration::new(
-            duration as u64 / AV_TIME_BASE as u64,
-            (duration as u64 % AV_TIME_BASE as u64 * 1_000_000_000 / AV_TIME_BASE as u64) as u32,
-        )
+        pts_to_duration(duration, av::Rational(1, AV_TIME_BASE))
     } else {
         Duration::ZERO
     };
@@ -424,42 +446,29 @@ fn decode_video(
     };
 
     let mut frame = VideoFrame::empty();
-
-    if video_decoder.receive_frame(&mut frame).is_ok() {
-        if frame.pts().is_none() {
-            frame.set_pts(*video_pts);
+    if video_decoder.receive_frame(&mut frame).is_err() {
+        let Some(packet) = video_queue.pop_front() else {
+            return;
+        };
+        *video_pts = packet.pts();
+        if let Err(e) = video_decoder.send_packet(&packet) {
+            eprintln!("{}", f16n!("video send_packet err: {:?}", e));
+            return;
         }
-        // ASSUME 视频帧只能在此处插入，所以函数开头的判断足够保证队列为空
-        let mut lock = VIDEO_FRAME.lock();
-        assert!(lock.is_none(), "video frame queue should be empty");
-        lock.replace(frame);
-        VIDEO_FRAME_SIG.notify_one();
-        return;
-    }
-
-    let Some(packet) = video_queue.pop_front() else {
-        return;
-    };
-
-    *video_pts = packet.pts();
-
-    if let Err(e) = video_decoder.send_packet(&packet) {
-        eprintln!("{}", f16n!("video send_packet err: {:?}", e));
-        return;
-    }
-
-    drop(packet);
-
-    if video_decoder.receive_frame(&mut frame).is_ok() {
-        if frame.pts().is_none() {
-            frame.set_pts(*video_pts);
+        drop(packet);
+        if video_decoder.receive_frame(&mut frame).is_err() {
+            return;
         }
-        // ASSUME 视频帧只能在此处插入，所以函数开头的判断足够保证队列为空
-        let mut lock = VIDEO_FRAME.lock();
-        assert!(lock.is_none(), "video frame queue should be empty");
-        lock.replace(frame);
-        VIDEO_FRAME_SIG.notify_one();
     }
+
+    if frame.pts().is_none() {
+        frame.set_pts(*video_pts);
+    }
+    // ASSUME 视频帧只能在此处插入，所以函数开头的判断足够保证队列为空
+    let mut lock = VIDEO_FRAME.lock();
+    assert!(lock.is_none(), "video frame queue should be empty");
+    lock.replace(frame);
+    VIDEO_FRAME_SIG.notify_one();
 }
 
 #[cfg(feature = "audio")]
@@ -477,42 +486,29 @@ fn decode_audio(
     };
 
     let mut frame = AudioFrame::empty();
-
-    if audio_decoder.receive_frame(&mut frame).is_ok() {
-        if frame.pts().is_none() {
-            frame.set_pts(*audio_pts);
+    if audio_decoder.receive_frame(&mut frame).is_err() {
+        let Some(packet) = audio_queue.pop_front() else {
+            return;
+        };
+        *audio_pts = packet.pts();
+        if let Err(e) = audio_decoder.send_packet(&packet) {
+            eprintln!("{}", f16n!("audio send_packet err: {:?}", e));
+            return;
         }
-        // ASSUME 音频帧只能在此处插入，所以函数开头的判断足够保证队列为空
-        let mut lock = AUDIO_FRAME.lock();
-        assert!(lock.is_none(), "audio frame queue should be empty");
-        lock.replace(frame);
-        AUDIO_FRAME_SIG.notify_one();
-        return;
-    }
-
-    let Some(packet) = audio_queue.pop_front() else {
-        return;
-    };
-
-    *audio_pts = packet.pts();
-
-    if let Err(e) = audio_decoder.send_packet(&packet) {
-        eprintln!("{}", f16n!("audio send_packet err: {:?}", e));
-        return;
-    }
-
-    drop(packet);
-
-    if audio_decoder.receive_frame(&mut frame).is_ok() {
-        if frame.pts().is_none() {
-            frame.set_pts(*audio_pts);
+        drop(packet);
+        if audio_decoder.receive_frame(&mut frame).is_err() {
+            return;
         }
-        // ASSUME 音频帧只能在此处插入，所以函数开头的判断足够保证队列为空
-        let mut lock = AUDIO_FRAME.lock();
-        assert!(lock.is_none(), "audio frame queue should be empty");
-        lock.replace(frame);
-        AUDIO_FRAME_SIG.notify_one();
     }
+
+    if frame.pts().is_none() {
+        frame.set_pts(*audio_pts);
+    }
+    // ASSUME 音频帧只能在此处插入，所以函数开头的判断足够保证队列为空
+    let mut lock = AUDIO_FRAME.lock();
+    assert!(lock.is_none(), "audio frame queue should be empty");
+    lock.replace(frame);
+    AUDIO_FRAME_SIG.notify_one();
 }
 
 #[cfg(feature = "subtitle")]
@@ -524,12 +520,7 @@ fn decode_subtitle(subtitle_decoder: &mut Option<SubtitleDecoder>, packet: Packe
     let mut subtitle = Subtitle::new();
     if subtitle_decoder.decode(&packet, &mut subtitle).is_ok() {
         let timebase = packet.time_base();
-        let pts = Duration::new(
-            subtitle.pts().unwrap_or(0) as u64 * timebase.0 as u64 / timebase.1 as u64,
-            (subtitle.pts().unwrap_or(0) as u64 * timebase.0 as u64 % timebase.1 as u64
-                * 1_000_000_000
-                / timebase.1 as u64) as u32,
-        );
+        let pts = pts_to_duration(subtitle.pts().unwrap_or(0), timebase);
         let start = pts + Duration::from_millis(subtitle.start() as u64);
         let end = pts + Duration::from_millis(subtitle.end() as u64);
         subtitle::push_nothing();

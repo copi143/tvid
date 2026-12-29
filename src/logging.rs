@@ -212,142 +212,62 @@ macro_rules! fatal {
     };
 }
 
-#[cfg(feature = "i18n")]
 macro_rules! debug_l10n {
     ($key:literal $(,)?) => {
-        debug!("{}", static_l10n::l10n!($key))
+        debug!("{}", l10n!($key))
     };
 }
 
-#[cfg(not(feature = "i18n"))]
-macro_rules! debug_l10n {
-    ($key:literal $(,)?) => {
-        debug!("{}", $key)
-    };
-}
-
-#[cfg(feature = "i18n")]
 macro_rules! info_l10n {
     ($key:literal $(,)?) => {
-        info!("{}", static_l10n::l10n!($key))
+        info!("{}", l10n!($key))
     };
 }
 
-#[cfg(not(feature = "i18n"))]
-macro_rules! info_l10n {
-    ($key:literal $(,)?) => {
-        info!("{}", $key)
-    };
-}
-
-#[cfg(feature = "i18n")]
 macro_rules! warning_l10n {
     ($key:literal $(,)?) => {
-        warning!("{}", static_l10n::l10n!($key))
+        warning!("{}", l10n!($key))
     };
 }
 
-#[cfg(not(feature = "i18n"))]
-macro_rules! warning_l10n {
-    ($key:literal $(,)?) => {
-        warning!("{}", $key)
-    };
-}
-
-#[cfg(feature = "i18n")]
 macro_rules! error_l10n {
     ($key:literal $(,)?) => {
-        error!("{}", static_l10n::l10n!($key))
+        error!("{}", l10n!($key))
     };
 }
 
-#[cfg(not(feature = "i18n"))]
-macro_rules! error_l10n {
-    ($key:literal $(,)?) => {
-        error!("{}", $key)
-    };
-}
-
-#[cfg(feature = "i18n")]
 macro_rules! fatal_l10n {
     ($key:literal $(,)?) => {
-        fatal!("{}", static_l10n::l10n!($key))
+        fatal!("{}", l10n!($key))
     };
 }
 
-#[cfg(not(feature = "i18n"))]
-macro_rules! fatal_l10n {
-    ($key:literal $(,)?) => {
-        fatal!("{}", $key)
-    };
-}
-
-#[cfg(feature = "i18n")]
 macro_rules! debug_f16n {
     ($key:literal $(, $arg:expr)* $(,)?) => {
-        debug!("{}", static_l10n::f16n!($key $(, $arg)*))
+        debug!("{}", f16n!($key $(, $arg)*))
     };
 }
 
-#[cfg(not(feature = "i18n"))]
-macro_rules! debug_f16n {
-    ($key:literal $(, $arg:expr)* $(,)?) => {
-        debug!("{}", format_args!($key $(, $arg)*))
-    };
-}
-
-#[cfg(feature = "i18n")]
 macro_rules! info_f16n {
     ($key:literal $(, $arg:expr)* $(,)?) => {
-        info!("{}", static_l10n::f16n!($key $(, $arg)*))
+        info!("{}", f16n!($key $(, $arg)*))
     };
 }
 
-#[cfg(not(feature = "i18n"))]
-macro_rules! info_f16n {
-    ($key:literal $(, $arg:expr)* $(,)?) => {
-        info!("{}", format_args!($key $(, $arg)*))
-    };
-}
-
-#[cfg(feature = "i18n")]
 macro_rules! warning_f16n {
     ($key:literal $(, $arg:expr)* $(,)?) => {
-        warning!("{}", static_l10n::f16n!($key $(, $arg)*))
+        warning!("{}", f16n!($key $(, $arg)*))
     };
 }
 
-#[cfg(not(feature = "i18n"))]
-macro_rules! warning_f16n {
-    ($key:literal $(, $arg:expr)* $(,)?) => {
-        warning!("{}", format_args!($key $(, $arg)*))
-    };
-}
-
-#[cfg(feature = "i18n")]
 macro_rules! error_f16n {
     ($key:literal $(, $arg:expr)* $(,)?) => {
-        error!("{}", static_l10n::f16n!($key $(, $arg)*))
+        error!("{}", f16n!($key $(, $arg)*))
     };
 }
 
-#[cfg(not(feature = "i18n"))]
-macro_rules! error_f16n {
-    ($key:literal $(, $arg:expr)* $(,)?) => {
-        error!("{}", format_args!($key $(, $arg)*))
-    };
-}
-
-#[cfg(feature = "i18n")]
 macro_rules! fatal_f16n {
     ($key:literal $(, $arg:expr)* $(,)?) => {
-        fatal!("{}", static_l10n::f16n!($key $(, $arg)*))
-    };
-}
-
-#[cfg(not(feature = "i18n"))]
-macro_rules! fatal_f16n {
-    ($key:literal $(, $arg:expr)* $(,)?) => {
-        fatal!("{}", format_args!($key $(, $arg)*))
+        fatal!("{}", f16n!($key $(, $arg)*))
     };
 }

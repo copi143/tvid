@@ -42,7 +42,7 @@ impl AssDialogue {
             margin_v: String::new(),
             effect: String::new(),
             text: text.to_string(),
-            display_time: Duration::from_millis(0),
+            display_time: Duration::ZERO,
         }
     }
 }
@@ -88,7 +88,7 @@ pub fn parse_ass_line(start: Duration, end: Duration, line: &str) -> Option<AssD
         margin_v: parts[6].to_string(),
         effect: parts[7].to_string(),
         text: parts[8].to_string(),
-        display_time: Duration::from_millis(0),
+        display_time: Duration::ZERO,
     })
 }
 
@@ -101,19 +101,23 @@ pub fn clear() {
     subtitles.clear();
 }
 
+fn close_open_subtitles(subtitles: &mut VecDeque<Option<AssDialogue>>) {
+    for dialogue in subtitles.iter_mut() {
+        let Some(dia) = dialogue else { continue };
+        if dia.end != Duration::ZERO {
+            continue;
+        }
+        if SUBTITLE_EXTRA_DISPLAY_TIME == Duration::ZERO {
+            *dialogue = None;
+        } else {
+            dia.end = played_time_or_zero();
+        }
+    }
+}
+
 pub fn push_ass(start: Duration, end: Duration, ass: &str) {
     let mut subtitles = SUBTITLES.lock();
-    subtitles.iter_mut().for_each(|dialogue| {
-        if let Some(dia) = dialogue {
-            if dia.end == Duration::from_millis(0) {
-                if SUBTITLE_EXTRA_DISPLAY_TIME == Duration::from_millis(0) {
-                    *dialogue = None;
-                } else {
-                    dia.end = played_time_or_zero();
-                }
-            }
-        }
-    });
+    close_open_subtitles(&mut subtitles);
     if let Some(dialogue) = parse_ass_line(start, end, ass) {
         subtitles.push_back(Some(dialogue));
     }
@@ -121,33 +125,13 @@ pub fn push_ass(start: Duration, end: Duration, ass: &str) {
 
 pub fn push_text(start: Duration, end: Duration, text: &str) {
     let mut subtitles = SUBTITLES.lock();
-    subtitles.iter_mut().for_each(|dialogue| {
-        if let Some(dia) = dialogue {
-            if dia.end == Duration::from_millis(0) {
-                if SUBTITLE_EXTRA_DISPLAY_TIME == Duration::from_millis(0) {
-                    *dialogue = None;
-                } else {
-                    dia.end = played_time_or_zero();
-                }
-            }
-        }
-    });
+    close_open_subtitles(&mut subtitles);
     subtitles.push_back(Some(AssDialogue::new(start, end, text)));
 }
 
 pub fn push_nothing() {
     let mut subtitles = SUBTITLES.lock();
-    subtitles.iter_mut().for_each(|dialogue| {
-        if let Some(dia) = dialogue {
-            if dia.end == Duration::from_millis(0) {
-                if SUBTITLE_EXTRA_DISPLAY_TIME == Duration::from_millis(0) {
-                    *dialogue = None;
-                } else {
-                    dia.end = played_time_or_zero();
-                }
-            }
-        }
-    });
+    close_open_subtitles(&mut subtitles);
 }
 
 pub fn get_subtitles(time: Duration) -> Vec<AssDialogue> {
@@ -156,7 +140,7 @@ pub fn get_subtitles(time: Duration) -> Vec<AssDialogue> {
         if dialogue.is_none() {
             subtitles.pop_front();
         } else if let Some(dialogue) = dialogue
-            && dialogue.end != Duration::from_millis(0)
+            && dialogue.end != Duration::ZERO
             && dialogue.end + SUBTITLE_EXTRA_DISPLAY_TIME <= time
         {
             subtitles.pop_front();
@@ -167,23 +151,23 @@ pub fn get_subtitles(time: Duration) -> Vec<AssDialogue> {
     subtitles
         .iter_mut()
         .filter_map(|dialogue| dialogue.as_mut())
-        .filter(|dialogue| dialogue.display_time == Duration::from_millis(0))
+        .filter(|dialogue| dialogue.display_time == Duration::ZERO)
         .for_each(|dialogue| dialogue.display_time = time);
     let mut result: Vec<AssDialogue> = subtitles
         .iter()
         .filter_map(|dialogue| dialogue.as_ref())
         .filter(|dialogue| {
-            dialogue.end == Duration::from_millis(0)
+            dialogue.end == Duration::ZERO
                 || (dialogue.start <= time && time <= dialogue.end + SUBTITLE_EXTRA_DISPLAY_TIME)
         })
         .cloned()
         .collect();
     result.sort_by(|a, b| {
-        if a.end == Duration::from_millis(0) && b.end == Duration::from_millis(0) {
+        if a.end == Duration::ZERO && b.end == Duration::ZERO {
             std::cmp::Ordering::Equal
-        } else if a.end == Duration::from_millis(0) {
+        } else if a.end == Duration::ZERO {
             std::cmp::Ordering::Less
-        } else if b.end == Duration::from_millis(0) {
+        } else if b.end == Duration::ZERO {
             std::cmp::Ordering::Greater
         } else {
             b.end.cmp(&a.end)
