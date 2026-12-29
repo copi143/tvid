@@ -200,7 +200,7 @@ language governing permissions and limitations.
 
 ---
 
-The file `unifont-17.0.01.bin` included in this project is a binary font file generated from the original `unifont-17.0.01.hex` source file using a Python script. The conversion process does not modify the font data, only its format.
+The file `unifont-18.0.02.bin` included in this project is a binary font file generated from the original `unifont-18.0.02.hex` source file using a Python script. The conversion process does not modify the font data, only its format.
 
 The original Unifont files are dual-licensed under:
 
@@ -212,7 +212,7 @@ For details, see the included [OFL-1.1.txt](OFL-1.1.txt) file, or visit the [GNU
 The Python script used for conversion is provided below for reference:
 
 ```python
-with open('unifont-17.0.01.hex', 'r', encoding='utf-8') as f:
+with open('unifont-18.0.02.hex', 'r', encoding='utf-8') as f:
   lines = f.readlines()
 
 result: list[bytearray | None] = [None] * 65536
@@ -233,7 +233,7 @@ for line in lines:
         data[bidx] |= 1 << [0, 3, 1, 4, 2, 5, 6, 7][bbit]
   result[codepoint] = data
 
-with open('unifont-17.0.01.bin', 'wb') as f:
+with open('unifont-18.0.02.bin', 'wb') as f:
   for entry in result:
     if entry is None:
       f.write(b'\x00' * 32)

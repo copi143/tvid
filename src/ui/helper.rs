@@ -12,20 +12,16 @@ use crate::util::{Cell, Color, TextBoxInfo, best_contrast_color};
 /// - 转换为盲文后正好 32 字节每字符
 /// - 具体生成方法见 README
 #[cfg(feature = "unifont")]
-const UNIFONT: *const [u8; 32] = {
-    let bytes = include_bytes!("../../unifont-17.0.01.bin");
-    assert!(bytes.len() == 65536 * 32, "unifont data size incorrect");
-    bytes.as_ptr() as *const [u8; 32]
-};
+static UNIFONT: &[u8; 65536 * 32] = include_bytes!("../../unifont-18.0.02.bin");
 
 #[cfg(feature = "unifont")]
 pub fn unifont_get(ch: char) -> &'static [u8; 32] {
-    let ch = ch as u32;
-    if ch < 65536 {
-        unsafe { &*UNIFONT.add(ch as usize) }
+    let index = if (ch as u32) < 65536 {
+        ch as usize
     } else {
-        unsafe { &*UNIFONT.add(' ' as usize) }
-    }
+        ' ' as usize
+    };
+    UNIFONT[index * 32..(index + 1) * 32].try_into().unwrap()
 }
 
 // @ ===== ===== ===== ===== ===== ===== ===== ===== ===== ===== ===== ===== ===== ===== ===== @
