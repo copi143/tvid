@@ -44,7 +44,7 @@ impl AudioFrame {
         self.planes.first().map(|p| p.len()).unwrap_or(0)
     }
 
-    #[cfg(test)]
+    #[cfg(any(feature = "rubato", test))]
     pub fn planes(&self) -> &[Vec<f32>] {
         &self.planes
     }

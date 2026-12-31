@@ -49,7 +49,9 @@ You can install `tvid` directly using Cargo:
 cargo install tvid
 ```
 
-Optional features are enabled at build time. Defaults are `ffmpeg`, `i18n`, `config`, `audio`, `video`, `subtitle`, `unicode`, `unifont`.
+Optional features are enabled at build time. Defaults are `ffmpeg`, `rubato`, `i18n`, `config`, `audio`, `video`, `subtitle`, `unicode`, `unifont`.
+
+Audio resampling can use either the FFmpeg resampler or the pure-Rust `rubato` backend. When both are compiled in, FFmpeg is used by default; set `TVID_AUDIO_RESAMPLER=rubato` (or `ffmpeg`) to choose explicitly.
 
 ```sh
 cargo install tvid --features sixel,osc1337,kitty
