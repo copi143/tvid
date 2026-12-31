@@ -6,20 +6,20 @@ use av::format::context::Input;
 use av::packet::Mut as _;
 use av::util::frame::{Audio as AudioFrame, video::Video as VideoFrame};
 use av::{Packet, Subtitle};
-use parking_lot::{Condvar, Mutex};
+use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use crate::avsync::{self, end_decode};
+use crate::avsync::{self, DECODER_WAKEUP, DECODER_WAKEUP_MUTEX, Rational, end_decode, pts_to_duration};
 use crate::term::TERM_QUIT;
 
 #[cfg(feature = "audio")]
-use crate::audio::{self, AUDIO_FRAME, AUDIO_FRAME_SIG, audio_main};
+use crate::audio::{self, AUDIO_FRAME, AUDIO_FRAME_SIG, AUDIO_TIME_BASE, audio_main};
 #[cfg(feature = "subtitle")]
 use crate::subtitle;
 #[cfg(feature = "video")]
-use crate::video::{self, VIDEO_FRAME, VIDEO_FRAME_SIG, VIDEO_FRAMETIME, video_main};
+use crate::video::{self, VIDEO_FRAME, VIDEO_FRAME_SIG, VIDEO_FRAMETIME, VIDEO_TIME_BASE, video_main};
 
 struct LogBuffer {
     print_prefix: std::ffi::c_int,
@@ -83,14 +83,6 @@ pub fn init() {
     unsafe { avsys::av_log_set_callback(Some(ffmpeg_log_callback)) };
 }
 
-pub static VIDEO_TIME_BASE: Mutex<Option<av::Rational>> = Mutex::new(None);
-pub static AUDIO_TIME_BASE: Mutex<Option<av::Rational>> = Mutex::new(None);
-
-/// 唤醒解码线程的条件变量和互斥锁
-/// - bool 表示是否有新的任务需要处理
-pub static DECODER_WAKEUP_MUTEX: Mutex<bool> = Mutex::new(false);
-pub static DECODER_WAKEUP: Condvar = Condvar::new();
-
 /// 进度跳转请求
 /// - (是否为绝对寻址: bool, 偏移量: f64)
 static SEEK_REQUEST: Mutex<Option<(bool, f64)>> = Mutex::new(None);
@@ -111,16 +103,6 @@ pub fn seek_request_absolute(sec: f64) {
     lock.replace((true, sec));
     *DECODER_WAKEUP_MUTEX.lock() = true;
     DECODER_WAKEUP.notify_one();
-}
-
-pub fn pts_to_duration(pts: i64, base: av::Rational) -> Duration {
-    let pts = pts.max(0) as u64;
-    let base_num = base.0.max(0) as u64;
-    let base_den = base.1.max(1) as u64;
-    Duration::new(
-        pts * base_num / base_den,
-        (pts * base_num % base_den * 1_000_000_000 / base_den) as u32,
-    )
 }
 
 type DecoderStream<D> = (Option<D>, Option<av::Rational>, Option<av::Rational>);
@@ -227,9 +209,11 @@ pub fn decode_main(path: &str) -> Result<bool> {
     let (mut subtitle_decoder, subtitle_timebase) =
         open_subtitle_decoder(&ictx, subtitle_stream_index)?;
 
+    #[cfg(feature = "video")]
     if let (Some(video_timebase), Some(video_rate)) = (video_timebase, video_rate) {
-        VIDEO_TIME_BASE.lock().replace(video_timebase);
-        #[cfg(feature = "video")]
+        VIDEO_TIME_BASE
+            .lock()
+            .replace(Rational(video_timebase.0, video_timebase.1));
         if video_rate.0 > 0 && video_rate.1 > 0 {
             VIDEO_FRAMETIME.store(
                 video_rate.1 as u64 * 1_000_000 / video_rate.0 as u64,
@@ -239,9 +223,14 @@ pub fn decode_main(path: &str) -> Result<bool> {
             warning_l10n!("Video stream frame rate is invalid, using default frame timing");
         }
     }
+    #[cfg(not(feature = "video"))]
+    let _ = (video_timebase, video_rate);
 
+    #[cfg(feature = "audio")]
     if let Some(audio_timebase) = audio_timebase {
-        AUDIO_TIME_BASE.lock().replace(audio_timebase);
+        AUDIO_TIME_BASE
+            .lock()
+            .replace(Rational(audio_timebase.0, audio_timebase.1));
     }
 
     if video_decoder.is_none() && audio_decoder.is_none() {
@@ -256,7 +245,7 @@ pub fn decode_main(path: &str) -> Result<bool> {
 
     let duration = ictx.duration();
     let duration = if duration > 0 {
-        pts_to_duration(duration, av::Rational(1, AV_TIME_BASE))
+        pts_to_duration(duration, Rational(1, AV_TIME_BASE))
     } else {
         Duration::ZERO
     };
@@ -366,7 +355,7 @@ pub fn decode_main(path: &str) -> Result<bool> {
         }
     }
 
-    notify_quit();
+    avsync::notify_quit();
 
     // 等待所有线程结束
     #[cfg(feature = "video")]
@@ -521,7 +510,10 @@ fn decode_subtitle(subtitle_decoder: &mut Option<SubtitleDecoder>, packet: Packe
     let mut subtitle = Subtitle::new();
     if subtitle_decoder.decode(&packet, &mut subtitle).is_ok() {
         let timebase = packet.time_base();
-        let pts = pts_to_duration(subtitle.pts().unwrap_or(0), timebase);
+        let pts = pts_to_duration(
+            subtitle.pts().unwrap_or(0),
+            Rational(timebase.0, timebase.1),
+        );
         let start = pts + Duration::from_millis(subtitle.start() as u64);
         let end = pts + Duration::from_millis(subtitle.end() as u64);
         subtitle::push_nothing();
@@ -546,17 +538,3 @@ fn decode_subtitle(subtitle_decoder: &mut Option<SubtitleDecoder>, packet: Packe
     }
 }
 
-/// 通知所有解码相关的线程退出
-pub fn notify_quit() {
-    // 标记 ffmpeg 处理结束，以便音频和视频线程可以退出
-    avsync::end_decode();
-    // 恢复播放状态，防止音视频线程不退出
-    avsync::resume();
-
-    // 唤醒所有等待的线程
-    DECODER_WAKEUP.notify_one();
-    #[cfg(feature = "video")]
-    VIDEO_FRAME_SIG.notify_one();
-    #[cfg(feature = "audio")]
-    AUDIO_FRAME_SIG.notify_one();
-}

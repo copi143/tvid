@@ -2,7 +2,7 @@ use std::panic;
 use std::process::exit;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
-use crate::ffmpeg;
+use crate::avsync;
 use crate::logging::print_messages;
 use crate::util::*;
 use crate::{stdin, stdout};
@@ -115,7 +115,7 @@ pub const TERM_EXIT_SEQ: &[u8] = b"\x1b[?2004l\x1b[?1003l\x1b[?1006l\x1b[?25h\x1
 
 pub extern "C" fn request_quit() {
     TERM_QUIT.store(true, Ordering::SeqCst);
-    ffmpeg::notify_quit();
+    avsync::notify_quit();
     stdin::notify_quit();
     stdout::notify_quit();
 }

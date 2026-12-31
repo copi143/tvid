@@ -632,7 +632,7 @@ fn register_file_select_keypress_callbacks() {
             Some((true, path)) => {
                 UI.lock().file_select.open = false;
                 PLAYLIST.lock().push_and_setnext(&path);
-                ffmpeg::notify_quit();
+                avsync::notify_quit();
                 true
             }
             Some((false, path)) => {

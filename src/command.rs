@@ -312,7 +312,7 @@ fn cmd_toggle(_args: &[&str]) {
 }
 
 fn cmd_next(_args: &[&str]) {
-    ffmpeg::notify_quit();
+    avsync::notify_quit();
 }
 
 fn cmd_quit(_args: &[&str]) {

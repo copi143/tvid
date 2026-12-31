@@ -1,5 +1,20 @@
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use std::time::{Duration, Instant};
+
+/// 时间基（分子/分母）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rational(pub i32, pub i32);
+
+/// 将时间戳按时间基换算为时长
+pub fn pts_to_duration(pts: i64, base: Rational) -> Duration {
+    let pts = pts.max(0) as u64;
+    let base_num = base.0.max(0) as u64;
+    let base_den = base.1.max(1) as u64;
+    Duration::new(
+        pts * base_num / base_den,
+        (pts * base_num % base_den * 1_000_000_000 / base_den) as u32,
+    )
+}
 
 #[derive(Debug, Clone, Copy)]
 struct InnerState {
@@ -236,4 +251,24 @@ pub fn hint_audio_played_time(ts: Duration) {
 /// 提示同步模块，尝试同步视频播放时间
 pub fn hint_video_played_time(ts: Duration) {
     STATE.lock().set_video_time(ts);
+}
+
+/// 唤醒解码线程的条件变量和互斥锁
+/// - bool 表示是否有新的任务需要处理
+pub static DECODER_WAKEUP_MUTEX: Mutex<bool> = Mutex::new(false);
+pub static DECODER_WAKEUP: Condvar = Condvar::new();
+
+/// 通知所有解码相关的线程退出
+pub fn notify_quit() {
+    // 标记解码处理结束，以便音频和视频线程可以退出
+    end_decode();
+    // 恢复播放状态，防止音视频线程不退出
+    resume();
+
+    // 唤醒所有等待的线程
+    DECODER_WAKEUP.notify_one();
+    #[cfg(feature = "video")]
+    crate::video::VIDEO_FRAME_SIG.notify_one();
+    #[cfg(feature = "audio")]
+    crate::audio::AUDIO_FRAME_SIG.notify_one();
 }

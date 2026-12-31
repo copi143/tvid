@@ -10,11 +10,13 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use crate::ffmpeg::{AUDIO_TIME_BASE, DECODER_WAKEUP, DECODER_WAKEUP_MUTEX};
+use crate::avsync::{self, DECODER_WAKEUP, DECODER_WAKEUP_MUTEX, Rational, pts_to_duration};
 use crate::term::TERM_QUIT;
-use crate::{avsync, ffmpeg};
 
 use av::error::EAGAIN as AV_EAGAIN;
+
+/// 音频流的时间基，由解码器在打开音频流时设置
+pub static AUDIO_TIME_BASE: Mutex<Option<Rational>> = Mutex::new(None);
 
 static PLAYED_SAMPLES: AtomicU64 = AtomicU64::new(0);
 static AUDIO_SAMPLERATE: AtomicU64 = AtomicU64::new(0);
@@ -342,23 +344,13 @@ fn build_cpal_stream(
     .map_err(|e| e.into())
 }
 
-fn pts_to_duration(pts: i64, base: av::Rational) -> Duration {
-    let pts = pts.max(0) as u64;
-    let base_num = base.0.max(0) as u64;
-    let base_den = base.1.max(1) as u64;
-    Duration::new(
-        pts * base_num / base_den,
-        (pts * base_num % base_den * 1_000_000_000 / base_den) as u32,
-    )
-}
-
 /// 创建 atempo 滤波器图
 fn create_atempo_graph(
     speed: f32,
     sample_rate: u32,
     sample_fmt: &str,
     channel_layout_bits: u64,
-    time_base: av::Rational,
+    time_base: Rational,
 ) -> Option<filter::Graph> {
     let mut graph = filter::Graph::new();
     let abuffer = filter::find("abuffer")?;
@@ -453,7 +445,7 @@ pub fn audio_main() {
     if target_sample_rate == 0 {
         error_l10n!("Invalid audio sample rate: 0");
         error_l10n!("Quiting audio thread");
-        ffmpeg::notify_quit();
+        avsync::notify_quit();
         return;
     }
     PLAYED_SAMPLES.store(0, Ordering::SeqCst);
@@ -475,7 +467,7 @@ pub fn audio_main() {
         _ => {
             error_f16n!("Unsupported channel count: {}", target_channels);
             error_l10n!("Quiting audio thread");
-            ffmpeg::notify_quit();
+            avsync::notify_quit();
             return;
         }
     };
@@ -497,7 +489,7 @@ pub fn audio_main() {
 
     let audio_time_base = AUDIO_TIME_BASE
         .lock()
-        .unwrap_or(av::Rational(1, target_sample_rate as i32));
+        .unwrap_or(Rational(1, target_sample_rate as i32));
 
     while TERM_QUIT.load(Ordering::SeqCst) == false {
         let frame = {

@@ -4,8 +4,9 @@ use parking_lot::{Condvar, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::avsync::{self, played_time_or_zero};
-use crate::ffmpeg::{DECODER_WAKEUP, DECODER_WAKEUP_MUTEX, VIDEO_TIME_BASE, pts_to_duration};
+use crate::avsync::{
+    self, DECODER_WAKEUP, DECODER_WAKEUP_MUTEX, Rational, played_time_or_zero, pts_to_duration,
+};
 use crate::render;
 use crate::statistics::increment_video_skipped_frames;
 use crate::term::TERM_QUIT;
@@ -14,6 +15,9 @@ use crate::term::TERM_QUIT;
 use crate::audio;
 
 pub static VIDEO_FRAMETIME: AtomicU64 = AtomicU64::new(1_000_000 / 30);
+
+/// 视频流的时间基，由解码器在打开视频流时设置
+pub static VIDEO_TIME_BASE: Mutex<Option<Rational>> = Mutex::new(None);
 
 /// 当前待渲染的视频帧
 ///

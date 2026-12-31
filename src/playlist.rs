@@ -1,7 +1,7 @@
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::ffmpeg;
+use crate::avsync;
 use crate::stdin::{self, Key};
 
 pub struct Playlist {
@@ -145,7 +145,7 @@ pub fn register_keypress_callbacks() {
         if index >= 0 {
             PLAYLIST.lock().setnext(index as usize);
             SHOW_PLAYLIST.store(false, Ordering::SeqCst);
-            ffmpeg::notify_quit();
+            avsync::notify_quit();
         }
         true
     };

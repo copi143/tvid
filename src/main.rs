@@ -238,7 +238,7 @@ fn register_input_callbacks() {
         true
     });
     stdin::register_keypress_callback(Key::Normal('n'), |_, _| {
-        ffmpeg::notify_quit();
+        avsync::notify_quit();
         true
     });
     stdin::register_keypress_callback(Key::Normal('l'), |_, _| {
