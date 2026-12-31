@@ -494,6 +494,13 @@ fn decode_audio(
     if frame.pts().is_none() {
         frame.set_pts(*audio_pts);
     }
+    let frame = match audio::AudioFrame::from_av_frame(&frame) {
+        Ok(frame) => frame,
+        Err(err) => {
+            error!("audio frame convert err: {}", err);
+            return;
+        }
+    };
     // ASSUME 音频帧只能在此处插入，所以函数开头的判断足够保证队列为空
     let mut lock = AUDIO_FRAME.lock();
     assert!(lock.is_none(), "audio frame queue should be empty");

@@ -1,8 +1,7 @@
 use anyhow::{Context, Result};
-use av::filter;
+use av::error::EAGAIN as AV_EAGAIN;
+use av::software::resampling::context::Context as Resampler;
 use av::util::format::{Sample, sample::Type as SampleType};
-use av::util::frame::Audio as AudioFrame;
-use av::{ChannelLayout, software::resampling::context::Context as Resampler};
 use cpal::SampleFormat;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use parking_lot::{Condvar, Mutex};
@@ -13,10 +12,165 @@ use std::time::Duration;
 use crate::avsync::{self, DECODER_WAKEUP, DECODER_WAKEUP_MUTEX, Rational, pts_to_duration};
 use crate::term::TERM_QUIT;
 
-use av::error::EAGAIN as AV_EAGAIN;
-
 /// 音频流的时间基，由解码器在打开音频流时设置
 pub static AUDIO_TIME_BASE: Mutex<Option<Rational>> = Mutex::new(None);
+
+/// 解码或变速滤波后的音频帧（平面 f32，每个声道一个缓冲）
+pub struct AudioFrame {
+    pts: Option<i64>,
+    rate: u32,
+    planes: Vec<Vec<f32>>,
+}
+
+impl AudioFrame {
+    pub fn new(pts: Option<i64>, rate: u32, planes: Vec<Vec<f32>>) -> Self {
+        debug_assert!(planes.windows(2).all(|w| w[0].len() == w[1].len()));
+        Self { pts, rate, planes }
+    }
+
+    pub fn pts(&self) -> Option<i64> {
+        self.pts
+    }
+
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    pub fn channels(&self) -> usize {
+        self.planes.len()
+    }
+
+    pub fn samples(&self) -> usize {
+        self.planes.first().map(|p| p.len()).unwrap_or(0)
+    }
+}
+
+/// 重采样后的音频缓冲（交错 f32，目标声道数）
+pub struct AudioBuffer {
+    data: Vec<f32>,
+    channels: usize,
+}
+
+impl AudioBuffer {
+    pub fn new(data: Vec<f32>, channels: usize) -> Self {
+        debug_assert!(channels > 0 && data.len() % channels == 0);
+        Self { data, channels }
+    }
+
+    pub fn samples(&self) -> usize {
+        self.data.len() / self.channels.max(1)
+    }
+
+    pub fn data(&self) -> &[f32] {
+        &self.data
+    }
+}
+
+pub(crate) fn channel_layout(channels: usize) -> Option<av::ChannelLayout> {
+    Some(match channels {
+        1 => av::ChannelLayout::MONO,
+        2 => av::ChannelLayout::STEREO,
+        3 => av::ChannelLayout::SURROUND,
+        4 => av::ChannelLayout::QUAD,
+        5 => av::ChannelLayout::_4POINT1,
+        6 => av::ChannelLayout::_5POINT1,
+        7 => av::ChannelLayout::_6POINT1,
+        8 => av::ChannelLayout::_7POINT1,
+        10 => av::ChannelLayout::_5POINT1POINT4_BACK,
+        12 => av::ChannelLayout::_7POINT1POINT4_BACK,
+        14 => av::ChannelLayout::_9POINT1POINT4_BACK,
+        16 => av::ChannelLayout::HEXADECAGONAL,
+        _ => return None,
+    })
+}
+
+impl AudioFrame {
+    /// 将 ffmpeg 解码/滤波输出的帧转换为平面 f32 帧
+    pub fn from_av_frame(frame: &av::util::frame::Audio) -> Result<Self> {
+        use av::util::format::{Sample, sample::Type as SampleType};
+
+        let rate = frame.rate();
+        let samples = frame.samples();
+        let channels = frame.channel_layout().channels().max(0) as usize;
+        if channels == 0 {
+            anyhow::bail!("audio frame has no channels");
+        }
+        if samples == 0 {
+            return Ok(Self::new(frame.pts(), rate, vec![Vec::new(); channels]));
+        }
+        let format = frame.format();
+        let planar = matches!(
+            format,
+            Sample::U8(SampleType::Planar)
+                | Sample::I16(SampleType::Planar)
+                | Sample::I32(SampleType::Planar)
+                | Sample::I64(SampleType::Planar)
+                | Sample::F32(SampleType::Planar)
+                | Sample::F64(SampleType::Planar)
+        );
+        let mut planes = vec![vec![0.0f32; samples]; channels];
+        macro_rules! convert {
+            ($ty:ty, $conv:expr) => {{
+                let conv = $conv;
+                if planar {
+                    for (ch, plane) in planes.iter_mut().enumerate() {
+                        let data = frame.data(ch);
+                        let src = unsafe {
+                            std::slice::from_raw_parts(data.as_ptr() as *const $ty, samples)
+                        };
+                        for (dst, &v) in plane.iter_mut().zip(src) {
+                            *dst = conv(v);
+                        }
+                    }
+                } else {
+                    let data = frame.data(0);
+                    let src = unsafe {
+                        std::slice::from_raw_parts(
+                            data.as_ptr() as *const $ty,
+                            samples * channels,
+                        )
+                    };
+                    for (i, chunk) in src.chunks_exact(channels).enumerate() {
+                        for (ch, &v) in chunk.iter().enumerate() {
+                            planes[ch][i] = conv(v);
+                        }
+                    }
+                }
+            }};
+        }
+        match format {
+            Sample::U8(_) => convert!(u8, |v: u8| (v as f32 - 128.0) / 128.0),
+            Sample::I16(_) => convert!(i16, |v: i16| v as f32 / 32768.0),
+            Sample::I32(_) => convert!(i32, |v: i32| v as f32 / 2147483648.0),
+            Sample::I64(_) => {
+                convert!(i64, |v: i64| (v as f64 / 9223372036854775808.0) as f32)
+            }
+            Sample::F32(_) => convert!(f32, |v: f32| v),
+            Sample::F64(_) => convert!(f64, |v: f64| v as f32),
+            Sample::None => anyhow::bail!("unsupported audio sample format: {:?}", format),
+        }
+        Ok(Self::new(frame.pts(), rate, planes))
+    }
+
+    /// 转换为 ffmpeg 使用的平面 f32 帧（用于 ffmpeg 重采样和 atempo 滤波器）
+    pub fn to_av_frame(&self) -> Result<av::util::frame::Audio> {
+        use av::util::format::{Sample, sample::Type as SampleType};
+
+        let layout = channel_layout(self.channels())
+            .with_context(|| format!("unsupported audio channel count: {}", self.channels()))?;
+        let mut frame = av::util::frame::Audio::new(
+            Sample::F32(SampleType::Planar),
+            self.samples(),
+            layout,
+        );
+        for (ch, plane) in self.planes.iter().enumerate() {
+            frame.plane_mut::<f32>(ch).copy_from_slice(plane);
+        }
+        frame.set_rate(self.rate);
+        frame.set_pts(self.pts);
+        Ok(frame)
+    }
+}
 
 static PLAYED_SAMPLES: AtomicU64 = AtomicU64::new(0);
 static AUDIO_SAMPLERATE: AtomicU64 = AtomicU64::new(0);
@@ -96,18 +250,18 @@ struct AudioFrameWrapper {
     ts: Duration,
     /// 媒体时间轴上的时间戳（用于音画同步）
     media_ts: Duration,
-    af: AudioFrame,
+    ab: AudioBuffer,
     cons: usize,
     prev_ts: Option<Duration>,
     next_ts: Option<Duration>,
 }
 
 impl AudioFrameWrapper {
-    fn new(ts: Duration, media_ts: Duration, af: AudioFrame) -> Self {
+    fn new(ts: Duration, media_ts: Duration, ab: AudioBuffer) -> Self {
         Self {
             ts,
             media_ts,
-            af,
+            ab,
             cons: 0,
             prev_ts: None,
             next_ts: None,
@@ -119,16 +273,11 @@ impl AudioFrameWrapper {
     }
 
     fn slice(&self) -> &[f32] {
-        let data = self.af.data(0);
-        let nb_samples = self.af.samples();
-        let channels = self.af.channel_layout().channels() as usize;
-        let len = nb_samples * channels;
-        let slice = unsafe { std::slice::from_raw_parts(data.as_ptr() as *const f32, len) };
-        &slice[self.cons..]
+        &self.ab.data()[self.cons..]
     }
 
     fn full_len(&self) -> usize {
-        self.af.samples() * self.af.channel_layout().channels() as usize
+        self.ab.data().len()
     }
 
     fn consume(&mut self, n: usize) {
@@ -136,13 +285,8 @@ impl AudioFrameWrapper {
     }
 
     fn calc_volume(&self) -> f32 {
-        let data = self.af.data(0);
-        let nb_samples = self.af.samples();
-        let channels = self.af.channel_layout().channels() as usize;
-        let len = nb_samples * channels;
-        let slice = unsafe { std::slice::from_raw_parts(data.as_ptr() as *const f32, len) };
         let mut max = 0.0f32;
-        for &v in slice.iter() {
+        for &v in self.ab.data() {
             let av = v.abs();
             if av > max {
                 max = av;
@@ -347,24 +491,24 @@ fn build_cpal_stream(
 /// 创建 atempo 滤波器图
 fn create_atempo_graph(
     speed: f32,
-    sample_rate: u32,
-    sample_fmt: &str,
-    channel_layout_bits: u64,
+    frame: &AudioFrame,
     time_base: Rational,
-) -> Option<filter::Graph> {
+) -> Option<av::filter::Graph> {
+    use av::filter;
+
     let mut graph = filter::Graph::new();
     let abuffer = filter::find("abuffer")?;
     let aformat = filter::find("aformat")?;
     let atempo = filter::find("atempo")?;
     let abuffersink = filter::find("abuffersink")?;
 
+    let layout = channel_layout(frame.channels())?;
     let args = format!(
-        "time_base={tb_num}/{tb_den}:sample_rate={sr}:sample_fmt={fmt}:channel_layout=0x{layout:x}",
+        "time_base={tb_num}/{tb_den}:sample_rate={sr}:sample_fmt=fltp:channel_layout=0x{layout:x}",
         tb_num = time_base.0,
         tb_den = time_base.1,
-        sr = sample_rate,
-        fmt = sample_fmt,
-        layout = channel_layout_bits,
+        sr = frame.rate(),
+        layout = layout.bits(),
     );
     let mut src = graph.add(&abuffer, "src", &args).ok()?;
     // atempo 只原生支持 packed 格式，强制转换为 f32 packed，避免被自动转换成 s16
@@ -400,25 +544,29 @@ fn create_atempo_graph(
 
 /// 将解码后的音频帧通过 atempo 滤波器处理
 fn filter_audio_frame(
-    graph: &mut filter::Graph,
+    graph: &mut av::filter::Graph,
     frame: &AudioFrame,
     output_frames: &mut Vec<AudioFrame>,
 ) -> bool {
+    let input = match frame.to_av_frame() {
+        Ok(frame) => frame,
+        Err(_) => return false,
+    };
     let mut src = graph.get("src").expect("atempo graph missing src");
     let mut sink = graph.get("sink").expect("atempo graph missing sink");
 
-    if src.source().add(&*frame).is_err() {
+    if src.source().add(&input).is_err() {
         return false;
     }
 
     loop {
-        let mut out = AudioFrame::empty();
+        let mut out = av::util::frame::Audio::empty();
         match sink.sink().frame(&mut *out) {
-            Ok(()) => {
-                output_frames.push(out);
-            }
-            Err(av::Error::Eof)
-            | Err(av::Error::Other { errno: AV_EAGAIN }) => break,
+            Ok(()) => match AudioFrame::from_av_frame(&out) {
+                Ok(frame) => output_frames.push(frame),
+                Err(_) => return false,
+            },
+            Err(av::Error::Eof) | Err(av::Error::Other { errno: AV_EAGAIN }) => break,
             Err(_) => break,
         }
     }
@@ -439,11 +587,16 @@ pub fn audio_main() {
         .unwrap();
     let config = device.default_output_config().unwrap();
     let target_channels = config.channels();
-    let target_sample_fmt = Sample::F32(SampleType::Packed);
     let target_sample_rate = config.sample_rate();
     let cpal_stream = build_cpal_stream(&device, &config).unwrap();
     if target_sample_rate == 0 {
         error_l10n!("Invalid audio sample rate: 0");
+        error_l10n!("Quiting audio thread");
+        avsync::notify_quit();
+        return;
+    }
+    if target_channels == 0 || target_channels > 8 {
+        error_f16n!("Unsupported channel count: {}", target_channels);
         error_l10n!("Quiting audio thread");
         avsync::notify_quit();
         return;
@@ -455,36 +608,18 @@ pub fn audio_main() {
     cpal_stream.play().unwrap();
     set_vtime(Duration::ZERO);
 
-    let target_channel_layout = match target_channels {
-        1 => ChannelLayout::MONO,
-        2 => ChannelLayout::STEREO,
-        3 => ChannelLayout::SURROUND,
-        4 => ChannelLayout::QUAD,
-        5 => ChannelLayout::_4POINT1,
-        6 => ChannelLayout::_5POINT1,
-        7 => ChannelLayout::_6POINT1,
-        8 => ChannelLayout::_7POINT1,
-        _ => {
-            error_f16n!("Unsupported channel count: {}", target_channels);
-            error_l10n!("Quiting audio thread");
-            avsync::notify_quit();
-            return;
-        }
-    };
-
+    let target_channel_layout = channel_layout(target_channels as usize).unwrap();
     let mut resampler: Option<Resampler> = None;
-
-    let mut resampler_format = None;
-    let mut resampler_layout = None;
-    let mut resampler_rate = None;
+    // 当前重采样器对应的输入格式（采样率, 声道数）
+    let mut resampler_key: Option<(u32, usize)> = None;
 
     let mut last_frametime = None;
     let mut seek_target: Option<Duration> = None;
 
     // atempo 滤波器图状态
-    let mut atempo_graph: Option<filter::Graph> = None;
+    let mut atempo_graph: Option<av::filter::Graph> = None;
     let mut last_filter_speed: f32 = 1.0;
-    let mut last_filter_fmt: Option<(u32, av::format::Sample, u64)> = None;
+    let mut last_filter_fmt: Option<(u32, usize)> = None;
     let mut filter_start_media: Option<Duration> = None;
 
     let audio_time_base = AUDIO_TIME_BASE
@@ -515,9 +650,7 @@ pub fn audio_main() {
             last_filter_speed = 0.0;
             filter_start_media = None;
             resampler = None;
-            resampler_format = None;
-            resampler_layout = None;
-            resampler_rate = None;
+            resampler_key = None;
             seek_target = *SEEK_TARGET.lock();
         }
 
@@ -526,15 +659,13 @@ pub fn audio_main() {
             last_filter_speed = 0.0;
             filter_start_media = None;
             resampler = None;
-            resampler_format = None;
-            resampler_layout = None;
-            resampler_rate = None;
+            resampler_key = None;
         }
 
         // 需要时重建 atempo 滤波器图
         let speed = get_speed();
         let use_filter = (speed - 1.0).abs() > 0.001;
-        let fmt = (frame.rate(), frame.format(), frame.channel_layout().bits());
+        let fmt = (frame.rate(), frame.channels());
         if !use_filter {
             atempo_graph = None;
             last_filter_speed = speed;
@@ -547,13 +678,7 @@ pub fn audio_main() {
             last_filter_speed = speed;
             last_filter_fmt = Some(fmt);
             filter_start_media = None;
-            atempo_graph = create_atempo_graph(
-                speed,
-                frame.rate(),
-                frame.format().name(),
-                fmt.2,
-                audio_time_base,
-            );
+            atempo_graph = create_atempo_graph(speed, &frame, audio_time_base);
             if atempo_graph.is_none() {
                 warning_l10n!("Failed to create atempo filter graph, playing at normal speed");
                 set_speed(1.0);
@@ -616,30 +741,31 @@ pub fn audio_main() {
                 }
             }
 
-            if resampler.is_none()
-                || Some(filtered.format()) != resampler_format
-                || Some(filtered.channel_layout()) != resampler_layout
-                || Some(filtered.rate()) != resampler_rate
-            {
-                resampler = Some(
-                    Resampler::get(
-                        filtered.format(),
-                        filtered.channel_layout(),
-                        filtered.rate(),
-                        target_sample_fmt,
-                        target_channel_layout,
-                        target_sample_rate,
-                    )
+            let key = (filtered.rate(), filtered.channels());
+            if resampler.is_none() || Some(key) != resampler_key {
+                let input_layout = channel_layout(key.1)
                     .context(l10n!("Could not create resampler"))
-                    .unwrap(),
-                );
-                resampler_format = Some(filtered.format());
-                resampler_layout = Some(filtered.channel_layout());
-                resampler_rate = Some(filtered.rate());
+                    .unwrap();
+                let created = Resampler::get(
+                    Sample::F32(SampleType::Planar),
+                    input_layout,
+                    key.0,
+                    Sample::F32(SampleType::Packed),
+                    target_channel_layout,
+                    target_sample_rate,
+                )
+                .context(l10n!("Could not create resampler"))
+                .unwrap();
+                resampler = Some(created);
+                resampler_key = Some(key);
             }
 
             let resampler = resampler.as_mut().unwrap();
-            let in_rate = filtered.rate().max(1) as u64;
+            let input = filtered
+                .to_av_frame()
+                .context(l10n!("resampler run failed"))
+                .unwrap();
+            let in_rate = key.0.max(1) as u64;
             let out_rate = target_sample_rate as u64;
             let delay_out = resampler
                 .delay()
@@ -649,22 +775,33 @@ pub fn audio_main() {
                 + delay_out
                 + 1) as usize)
                 .max(1);
-            let mut converted =
-                AudioFrame::new(target_sample_fmt, out_samples, target_channel_layout);
+            let mut out_frame = av::util::frame::Audio::new(
+                Sample::F32(SampleType::Packed),
+                out_samples,
+                target_channel_layout,
+            );
             resampler
-                .run(filtered, &mut converted)
+                .run(&input, &mut out_frame)
                 .context(l10n!("resampler run failed"))
                 .unwrap();
+            let samples = out_frame.samples();
+            if samples == 0 {
+                continue;
+            }
+            let data = out_frame.data(0);
+            let len = samples * target_channels as usize;
+            let data = unsafe { std::slice::from_raw_parts(data.as_ptr() as *const f32, len) };
+            let converted = AudioBuffer::new(data.to_vec(), target_channels as usize);
 
             let mut wrapper = AudioFrameWrapper::new(*output_ts, *media_ts, converted);
-            let mut added_samples = wrapper.af.samples();
+            let mut added_samples = wrapper.ab.samples();
             if let Some(target) = seek_target {
                 if *media_ts < target {
                     let offset_media = target - *media_ts;
                     let offset_samples = (offset_media.as_secs_f64() * target_sample_rate as f64
                         / speed as f64)
                         .round() as usize;
-                    if offset_samples >= wrapper.af.samples() {
+                    if offset_samples >= wrapper.ab.samples() {
                         continue;
                     }
                     wrapper.cons = offset_samples * target_channels as usize;
