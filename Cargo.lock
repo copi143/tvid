@@ -225,7 +225,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex",
- "syn 2.0.117",
+ "syn 3.0.14",
 ]
 
 [[package]]
@@ -2409,9 +2409,9 @@ dependencies = [
 
 [[package]]
 name = "static-l10n"
-version = "0.0.4"
+version = "0.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f6a5d040562a33bbdced72dc82956ef7961d50b1a83644904bfed7dc22599651"
+checksum = "476dfb0edf4962fd373be4aac47b5284ae62098b0aa980eef984d639de235ada"
 dependencies = [
  "proc-macro2",
  "quote",

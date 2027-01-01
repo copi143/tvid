@@ -160,65 +160,11 @@ fn cmd_lang(args: &[&str]) {
     #[cfg(feature = "i18n")]
     {
         let arg = arg.to_lowercase();
-        let selected = match arg.as_str() {
-            "en-us" | "en" => {
-                static_l10n::lang!("en-us");
-                "en-us"
-            }
-            "zh-cn" | "zh" => {
-                static_l10n::lang!("zh-cn");
-                "zh-cn"
-            }
-            "zh-tw" => {
-                static_l10n::lang!("zh-tw");
-                "zh-tw"
-            }
-            "ko-kr" | "ko" => {
-                static_l10n::lang!("ko-kr");
-                "ko-kr"
-            }
-            "pt-br" | "pt" => {
-                static_l10n::lang!("pt-br");
-                "pt-br"
-            }
-            "ru-ru" | "ru" => {
-                static_l10n::lang!("ru-ru");
-                "ru-ru"
-            }
-            "it-it" | "it" => {
-                static_l10n::lang!("it-it");
-                "it-it"
-            }
-            "tr-tr" | "tr" => {
-                static_l10n::lang!("tr-tr");
-                "tr-tr"
-            }
-            "vi-vn" | "vi" => {
-                static_l10n::lang!("vi-vn");
-                "vi-vn"
-            }
-            "ja-jp" | "ja" => {
-                static_l10n::lang!("ja-jp");
-                "ja-jp"
-            }
-            "fr-fr" | "fr" => {
-                static_l10n::lang!("fr-fr");
-                "fr-fr"
-            }
-            "de-de" | "de" => {
-                static_l10n::lang!("de-de");
-                "de-de"
-            }
-            "es-es" | "es" => {
-                static_l10n::lang!("es-es");
-                "es-es"
-            }
-            _ => {
-                error_f16n!("lang: unsupported language: {}", arg);
-                return;
-            }
-        };
-        info_f16n!("Language set to {}", selected);
+        if let Err(_) = static_l10n::try_lang!(arg.as_str()) {
+            error_f16n!("lang: unsupported language: {}", arg);
+            return;
+        }
+        info_f16n!("Language set to {}", static_l10n::current_lang!());
     }
     #[cfg(not(feature = "i18n"))]
     {
@@ -330,7 +276,9 @@ fn complete_volume(_args: &[&str], prefix: &str) -> Vec<String> {
 }
 
 fn complete_speed(_args: &[&str], prefix: &str) -> Vec<String> {
-    let suggestions = ["0.25", "0.5", "0.75", "1.0", "1.25", "1.5", "2.0", "3.0", "4.0"];
+    let suggestions = [
+        "0.25", "0.5", "0.75", "1.0", "1.25", "1.5", "2.0", "3.0", "4.0",
+    ];
     filter_suggestions(prefix, &suggestions)
 }
 

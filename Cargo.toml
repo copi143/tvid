@@ -57,23 +57,45 @@ ssh = ["dep:russh"] # WIP
 path = "lang"
 base = "en-us"
 langs = [
-  "en-us",
-  "zh-cn",
-  "zh-tw",
-  "ja-jp",
-  "fr-fr",
-  "de-de",
-  "es-es",
-  "ko-kr",
-  "pt-br",
-  "ru-ru",
-  "it-it",
-  "tr-tr",
-  "vi-vn",
+  { name = "zh-cn" },
+  { name = "zh-tw" },
+  { name = "en-us", aliases = [
+    "en",
+  ] },
+  { name = "ja-jp", aliases = [
+    "ja",
+  ] },
+  { name = "fr-fr", aliases = [
+    "fr",
+  ] },
+  { name = "de-de", aliases = [
+    "de",
+  ] },
+  { name = "es-es", aliases = [
+    "es",
+  ] },
+  { name = "ko-kr", aliases = [
+    "ko",
+  ] },
+  { name = "pt-br", aliases = [
+    "pt",
+  ] },
+  { name = "ru-ru", aliases = [
+    "ru",
+  ] },
+  { name = "it-it", aliases = [
+    "it",
+  ] },
+  { name = "tr-tr", aliases = [
+    "tr",
+  ] },
+  { name = "vi-vn", aliases = [
+    "vi",
+  ] },
 ]
 
 [dependencies]
-static-l10n = { version = "0.0.4", optional = true }
+static-l10n = { version = "0.0.7", optional = true }
 data-classes = { version = "0.0.0-17", features = ["serde"] }
 anyhow = "1.0.105"
 tokio = { version = "1.55.1", features = ["rt-multi-thread", "time", "sync"] }

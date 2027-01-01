@@ -299,24 +299,12 @@ fn main() -> Result<()> {
     APP_START_TIME.set(Instant::now()).unwrap();
 
     #[cfg(feature = "i18n")]
-    match sys_locale::get_locale()
-        .map(|l| l.to_lowercase().replace('_', "-"))
-        .unwrap_or("en-us".to_string())
-        .as_str()
-    {
-        "zh-cn" => static_l10n::lang!("zh-cn"),
-        "zh-tw" => static_l10n::lang!("zh-tw"),
-        "ja-jp" => static_l10n::lang!("ja-jp"),
-        "fr-fr" => static_l10n::lang!("fr-fr"),
-        "de-de" => static_l10n::lang!("de-de"),
-        "es-es" => static_l10n::lang!("es-es"),
-        "ko-kr" => static_l10n::lang!("ko-kr"),
-        "pt-br" => static_l10n::lang!("pt-br"),
-        "ru-ru" => static_l10n::lang!("ru-ru"),
-        "it-it" => static_l10n::lang!("it-it"),
-        "tr-tr" => static_l10n::lang!("tr-tr"),
-        "vi-vn" => static_l10n::lang!("vi-vn"),
-        _ => static_l10n::lang!("en-us"),
+    if let Err(_) = static_l10n::try_lang!(
+        sys_locale::get_locale()
+            .map(|l| l.to_lowercase().replace('_', "-"))
+            .unwrap_or("en-us".to_string())
+    ) {
+        static_l10n::lang!("en-us");
     }
 
     let program_name = env::args().nth(0).unwrap_or_else(|| {
