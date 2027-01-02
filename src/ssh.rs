@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use parking_lot::Mutex;
-use russh::server::{Auth, Handle, Msg, Server as _, Session};
-use russh::{Channel, ChannelId, CryptoVec, MethodKind, MethodSet, Pty, Sig};
+use russh::server::{Auth, ChannelOpenHandle, Handle, Msg, Server as _, Session};
+use russh::{Channel, ChannelId, MethodKind, MethodSet, Pty, Sig};
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
@@ -89,7 +89,7 @@ impl Terminal {
 
     pub async fn stdout_byte(&self, data: u8) -> Result<()> {
         self.session
-            .data(self.channel, CryptoVec::from_slice(&[data]))
+            .data(self.channel, vec![data])
             .await
             .ok()
             .context(l10n!("Failed to send data to SSH client"))?;
@@ -98,7 +98,7 @@ impl Terminal {
 
     pub async fn stdout(&self, data: &[u8]) -> Result<()> {
         self.session
-            .data(self.channel, CryptoVec::from_slice(data))
+            .data(self.channel, data.to_vec())
             .await
             .ok()
             .context(l10n!("Failed to send data to SSH client"))?;
@@ -159,10 +159,12 @@ impl russh::server::Handler for Handler {
     async fn channel_open_session(
         &mut self,
         channel: Channel<Msg>,
+        reply: ChannelOpenHandle,
         session: &mut Session,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         info!("Channel {} opened by client {}", channel.id(), self.id);
-        Ok(true)
+        reply.accept().await;
+        Ok(())
     }
 
     #[rustfmt::skip]
@@ -170,12 +172,9 @@ impl russh::server::Handler for Handler {
         for &byte in data {
             if byte == 0x03 {
                 info!("Received Ctrl-C on channel {channel} from client {}", self.id);
-                session.data(channel, CryptoVec::from_slice(TERM_EXIT_SEQ))?;
-                session.data(
-                    channel,
-                    CryptoVec::from_slice(l10n!("Disconnecting from tvid SSH session...\r\n").as_bytes()),
-                )?;
-                session.data(channel, CryptoVec::from_slice(l10n!("Bye!\r\n").as_bytes()))?;
+                session.data(channel, TERM_EXIT_SEQ)?;
+                session.data(channel, l10n!("Disconnecting from tvid SSH session...\r\n"))?;
+                session.data(channel, l10n!("Bye!\r\n"))?;
                 session.close(channel)?;
                 break;
             } else {
@@ -197,15 +196,9 @@ impl russh::server::Handler for Handler {
         term.resize(col_width as u16, row_height as u16, pix_width as u16, pix_height as u16).await;
         self.channels.insert(channel, term);
         session.channel_success(channel)?;
-        session.data(
-            channel,
-            CryptoVec::from_slice(l10n!("PTY request accepted\r\n").as_bytes()),
-        )?;
-        session.data(
-            channel,
-            CryptoVec::from_slice(l10n!("Welcome to tvid SSH session!\r\n").as_bytes()),
-        )?;
-        session.data(channel, CryptoVec::from_slice(TERM_INIT_SEQ))?;
+        session.data(channel, l10n!("PTY request accepted\r\n"))?;
+        session.data(channel, l10n!("Welcome to tvid SSH session!\r\n"))?;
+        session.data(channel, TERM_INIT_SEQ)?;
         Ok(())
     }
 
@@ -270,15 +263,14 @@ impl russh::server::Handler for Handler {
 }
 
 pub fn run() -> Result<()> {
-    let config = Arc::new(russh::server::Config {
-        methods: {
-            let mut methods = MethodSet::empty();
-            methods.push(MethodKind::None);
-            methods
-        },
-        keys: config::load_or_create_hostkeys(None)?,
-        ..Default::default()
-    });
+    let mut config = russh::server::Config::default();
+    config.methods = {
+        let mut methods = MethodSet::empty();
+        methods.push(MethodKind::None);
+        methods
+    };
+    config.keys = config::load_or_create_hostkeys(None)?;
+    let config = Arc::new(config);
 
     let addrs = vec![
         SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 2222),

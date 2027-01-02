@@ -51,7 +51,7 @@ subtitle = [] # 支持字幕渲染
 unicode = ["dep:unicode-width"] # 支持渲染 Unicode 宽字符
 unifont = [] # 在终端字体过小时使用盲文字符打印 Unifont 字体
 command = [] # 支持命令输入
-ssh = ["dep:russh"] # WIP
+ssh = ["dep:russh", "dep:rand"] # WIP
 
 [package.metadata.static-l10n]
 path = "lang"
@@ -111,7 +111,8 @@ serde = { version = "1.0.230", features = ["derive"], optional = true }
 toml_edit = { version = "0.25.22", features = ["serde"], optional = true }
 clap = { version = "4.6.10", features = ["derive"] }
 sys-locale = { version = "0.3.2", optional = true }
-russh = { version = "0.63.3", optional = true }
+russh = { version = "0.67.1", optional = true }
+rand = { version = "0.10.5", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.192"

@@ -203,7 +203,7 @@ pub fn create_if_not_exists(dir: Option<&str>) -> Result<()> {
 #[cfg(feature = "ssh")]
 pub fn load_or_create_hostkeys(dir: Option<&str>) -> Result<Vec<russh::keys::PrivateKey>> {
     use anyhow::bail;
-    use russh::keys::signature::rand_core::OsRng;
+    use rand::rng;
     use russh::keys::ssh_key::private::{Ed25519Keypair, RsaKeypair};
 
     const SSH_HOSTKEY_RSA_FILE: &str = "hostkey_rsa";
@@ -220,7 +220,7 @@ pub fn load_or_create_hostkeys(dir: Option<&str>) -> Result<Vec<russh::keys::Pri
     let hostkey_rsa = if let Ok(k) = russh::keys::load_secret_key(&keypath_rsa, None) {
         k
     } else if let Ok(mut f) = std::fs::File::create(&keypath_rsa) {
-        let kp = RsaKeypair::random(&mut OsRng, 2048)?.into();
+        let kp = RsaKeypair::random(&mut rng(), 2048)?.into();
         russh::keys::encode_pkcs8_pem(&kp, &mut f)?;
         kp
     } else {
@@ -230,7 +230,7 @@ pub fn load_or_create_hostkeys(dir: Option<&str>) -> Result<Vec<russh::keys::Pri
     let hostkey_ed25519 = if let Ok(k) = russh::keys::load_secret_key(&keypath_ed25519, None) {
         k
     } else if let Ok(mut f) = std::fs::File::create(&keypath_ed25519) {
-        let kp = Ed25519Keypair::random(&mut OsRng).into();
+        let kp = Ed25519Keypair::random(&mut rng()).into();
         russh::keys::encode_pkcs8_pem(&kp, &mut f)?;
         kp
     } else {
