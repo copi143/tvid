@@ -362,6 +362,16 @@ pub fn font_large_enough(wrap: &ContextWrapper) -> bool {
     wrap.font_height > TERM_FONT_HEIGHT_THRESHOLD
 }
 
+pub fn tick_anim(value: &mut f32, toward: bool, delta: f32, max: f32) -> f32 {
+    if toward {
+        *value += delta;
+    } else {
+        *value -= delta;
+    }
+    *value = value.clamp(0.0, max);
+    *value
+}
+
 pub fn putln_or_ufln(wrap: &mut ContextWrapper, text: &str, fg: Option<Color>, bg: Option<Color>) {
     #[cfg(feature = "unifont")]
     if font_large_enough(wrap) {
